@@ -583,6 +583,11 @@ fn refresh_folder_tree(
 
 /// Spawn one folder row. `is_root` names the row after the project's assets
 /// rather than after the folder on disk, which may be called anything.
+///
+/// The row joins `parent` when the commands flush, and is dropped if `parent`
+/// is gone by then: the dock rebuilds a panel in place, so the tree this row
+/// was meant for can be despawned in the same frame, and a row left without a
+/// parent would be laid out on its own at the window's top-left.
 fn spawn_folder_row(
     commands: &mut Commands,
     parent: Entity,
@@ -609,7 +614,6 @@ fn spawn_folder_row(
                 width: Val::Percent(100.0),
                 ..default()
             },
-            ChildOf(parent),
         ))
         .id();
 
@@ -699,6 +703,9 @@ fn spawn_folder_row(
             commands.trigger(ToggleFolder { entity: row });
         },
     );
+
+    // Last, so a row dropped for want of a parent takes all its parts with it.
+    jackdaw_feathers::utils::attach_or_despawn(commands, parent, row);
 }
 
 fn on_folder_disclosure_change(
@@ -2440,6 +2447,41 @@ mod tests {
         app.world_mut().run_system(system).expect("the row spawns");
         app.world_mut().flush();
         app
+    }
+
+    fn spawn_a_row_for_a_gone_tree(mut commands: Commands) {
+        let tree = commands.spawn(Node::default()).id();
+        commands.entity(tree).despawn();
+        spawn_folder_row(
+            &mut commands,
+            tree,
+            Path::new("/project/assets"),
+            true,
+            &HashSet::new(),
+        );
+    }
+
+    /// A tree despawned before the rows meant for it land, as when the dock
+    /// rebuilds the panel in the same frame, leaves no row behind: a row with
+    /// no parent would be laid out at the window's top-left.
+    #[test]
+    fn a_row_for_a_tree_that_is_gone_is_dropped() {
+        let mut app = app_with_a_folder_row();
+        let system = app.world_mut().register_system(spawn_a_row_for_a_gone_tree);
+        app.world_mut().run_system(system).expect("the row spawns");
+        app.world_mut().flush();
+
+        let mut loose = app
+            .world_mut()
+            .query_filtered::<(), (With<Node>, Without<ChildOf>, With<ProjectFolderNode>)>();
+        assert_eq!(loose.iter(app.world()).count(), 0);
+        let mut labels = app
+            .world_mut()
+            .query_filtered::<&Text, With<TreeRowLabel>>();
+        assert!(
+            labels.iter(app.world()).all(|text| text.0 != "Assets"),
+            "the row's own parts went with it"
+        );
     }
 
     /// A folder row opens on a feathers disclosure toggle, and the row's open

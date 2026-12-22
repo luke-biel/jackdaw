@@ -378,3 +378,113 @@ fn play_shows_the_last_stderr_lines_of_a_built_game_that_exits() {
     assert_eq!(label(&mut app), "Game exited before connecting (code 3)");
     assert_eq!(stderr(&mut app), "loading the level\nthe level is missing");
 }
+
+/// Every UI node with no parent, by entity.
+fn ui_roots(app: &mut App) -> Vec<Entity> {
+    let mut roots: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, (With<Node>, Without<ChildOf>)>()
+        .iter(app.world())
+        .collect();
+    roots.sort();
+    roots
+}
+
+/// The Project window's folder tree.
+fn folder_tree(app: &mut App) -> Entity {
+    app.world_mut()
+        .query_filtered::<Entity, With<jackdaw::project_window::ProjectFolderTree>>()
+        .single(app.world())
+        .expect("one folder tree")
+}
+
+/// Whether `entity` sits under the Project window's folder tree.
+fn in_folder_tree(app: &App, entity: Entity) -> bool {
+    let mut at = entity;
+    loop {
+        if app
+            .world()
+            .entity(at)
+            .contains::<jackdaw::project_window::ProjectFolderTree>()
+        {
+            return true;
+        }
+        match app.world().entity(at).get::<ChildOf>() {
+            Some(parent) => at = parent.parent(),
+            None => return false,
+        }
+    }
+}
+
+/// A build in progress rewrites its status every frame. Popping the game out
+/// then must not have the dock rebuild its panels every frame, which tore the
+/// Project window's folder rows from their tree and left them drawn at the
+/// window's top-left. A saved layout naming a window nothing registers, as a
+/// project's own panel does before its extension loads, made every rebuild a
+/// full one.
+#[test]
+fn popping_out_while_the_game_builds_leaves_the_project_tree_in_its_panel() {
+    use jackdaw::build_status::{BuildState, BuildStatus};
+    use jackdaw::project_window::{PROJECT_WINDOW_ID, ProjectFolderNode, ProjectWindowState};
+
+    let (mut app, _leaf, project) = editor_on_a_project();
+    for folder in ["animation", "blend", "fonts"] {
+        std::fs::create_dir_all(project.path().join("assets").join(folder)).expect("a folder");
+    }
+    {
+        let mut tree = app.world_mut().resource_mut::<DockTree>();
+        let leaf = tree
+            .find_leaf_with_window(PROJECT_WINDOW_ID)
+            .expect("a Project window");
+        let front = tree
+            .get(leaf)
+            .and_then(|node| node.as_leaf())
+            .and_then(|dock| dock.active);
+        tree.add_tab(leaf, "test.unregistered");
+        if let Some(front) = front {
+            tree.set_active(leaf, front);
+        }
+    }
+    app.world_mut()
+        .resource_mut::<ProjectWindowState>()
+        .rebuild();
+    for _ in 0..3 {
+        app.update();
+    }
+    let before = ui_roots(&mut app);
+    let panel = folder_tree(&mut app);
+
+    jackdaw::pie::insert_build_in_progress(app.world_mut());
+    call(&mut app, "pie.play").assert_finished();
+    call(&mut app, "pie.pop_out").assert_finished();
+    let mut loose: Vec<Entity> = Vec::new();
+    for _ in 0..6 {
+        app.world_mut().resource_mut::<BuildStatus>().state = BuildState::Building {
+            project: project.path().to_path_buf(),
+            started: std::time::Instant::now(),
+            progress: default(),
+        };
+        app.update();
+        for entity in ui_roots(&mut app) {
+            if !before.contains(&entity) && !loose.contains(&entity) {
+                loose.push(entity);
+            }
+        }
+    }
+
+    assert_eq!(
+        folder_tree(&mut app),
+        panel,
+        "the Project window was not built again"
+    );
+    let rows: Vec<Entity> = app
+        .world_mut()
+        .query_filtered::<Entity, With<ProjectFolderNode>>()
+        .iter(app.world())
+        .collect();
+    assert!(!rows.is_empty(), "the tree shows the project's folders");
+    for row in rows {
+        assert!(in_folder_tree(&app, row), "folder row {row} left its tree");
+    }
+    assert_eq!(loose, [], "no UI node came loose");
+}

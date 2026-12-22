@@ -137,7 +137,17 @@ fn reconcile_leaf(world: &mut World, entity: Entity, node_id: NodeId, leaf: &Doc
     let current_binding = world.entity(entity).get::<NodeBinding>().map(|b| b.0);
     let was_split = world.entity(entity).contains::<PanelGroup>();
     let current_tabs = collect_content_tab_ids(world, entity);
-    let leaf_tabs: Vec<crate::tree::TabId> = leaf.windows.iter().map(|t| t.id).collect();
+    // Only a tab whose window is registered gets content (see
+    // `spawn_leaf_ui`), so only those are compared: a saved tab on a window
+    // nothing registers would otherwise rebuild the leaf on every pass.
+    let leaf_tabs: Vec<crate::tree::TabId> = {
+        let registry = world.resource::<WindowRegistry>();
+        leaf.windows
+            .iter()
+            .filter(|tab| registry.get(&tab.window_id).is_some())
+            .map(|tab| tab.id)
+            .collect()
+    };
 
     let needs_rebuild = was_split || current_binding != Some(node_id) || current_tabs != leaf_tabs;
 

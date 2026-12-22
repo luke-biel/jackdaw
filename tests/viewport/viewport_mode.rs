@@ -784,7 +784,7 @@ fn a_rebuilt_leaf_brings_the_panel_back_on_the_canvas() {
 
     app.world_mut()
         .resource_mut::<DockTree>()
-        .add_tab(leaf, "jackdaw.outliner")
+        .add_tab(leaf, "jackdaw.hierarchy")
         .expect("the viewport's leaf takes a second tab");
     app.update();
 

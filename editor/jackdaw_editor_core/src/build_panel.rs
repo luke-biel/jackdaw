@@ -317,10 +317,12 @@ fn auto_focus_build_panel(
 }
 
 /// Bring the Build panel forward on a failure or the first build since the
-/// project opened.
+/// project opened. The tree is written only when the panel comes forward: a
+/// running build rewrites its status every frame, and a tree marked changed
+/// that often has the dock reconcile every frame.
 fn surface_build_panel(
     build_status: &BuildStatus,
-    tree: &mut DockTree,
+    tree: &mut ResMut<DockTree>,
     focus: &mut BuildPanelFocus,
 ) {
     let surface = match &build_status.state {
