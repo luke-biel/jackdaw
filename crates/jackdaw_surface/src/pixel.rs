@@ -4,13 +4,20 @@
 //! [`PixelSurface`] extends [`StandardMaterial`]. Each face is cut into square
 //! cells [`PixelSurface::pixel_size`] metres across, on the two world axes the
 //! face lies most along, and every texture the base material binds is read once
-//! per cell, at the cell's centre. The pixels therefore keep one size in the
-//! world whatever the mesh's UVs, and line up across neighbouring faces.
+//! per cell, where [`PixelSample`] says: at the cell's centre, at a random point
+//! of it, or, for the base colour, averaged over it. The pixels therefore keep
+//! one size in the world whatever the mesh's UVs, and line up across
+//! neighbouring faces.
 //!
 //! [`PixelNoise`] then multiplies the base colour by a factor read from
 //! 3D Perlin noise at the cell's centre, so the blotches are made of whole
 //! pixels too. [`PixelNoise::factor`] is the whole of that decision and is
 //! shared with the shader, which computes the same expression.
+//!
+//! [`PixelHue`] reads a second noise, of its own size, at the same cell centre
+//! and turns the cell's hue and scales its saturation by it, so patches drift
+//! warmer and cooler. [`PixelHue::shift_at`] and [`PixelHue::saturation_at`]
+//! are what the shader computes.
 
 use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -27,6 +34,36 @@ pub const MAX_NOISE_OCTAVES: u32 = 6;
 
 /// The material an entity wears to be drawn in world-space pixels.
 pub type PixelSurfaceMaterial = ExtendedMaterial<StandardMaterial, PixelSurface>;
+
+/// Where in its cell a pixel reads the textures.
+#[derive(Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[reflect(Default, Clone, PartialEq)]
+pub enum PixelSample {
+    /// Every map at the cell's centre: pixels repeat the texture's pattern.
+    #[default]
+    Centre,
+    /// The base colour averaged over the cell, on a grid of
+    /// [`AVERAGE_SAMPLES`] by [`AVERAGE_SAMPLES`] points; the other maps at its
+    /// centre. Softer pixels that hold the texture's mean colour.
+    Average,
+    /// Every map at one point of the cell, the same each frame, picked by a
+    /// hash of where the cell is: pixels lose the texture's pattern.
+    Random,
+}
+
+impl PixelSample {
+    /// The number the shader reads for this way.
+    pub fn index(self) -> u32 {
+        match self {
+            Self::Centre => 0,
+            Self::Average => 1,
+            Self::Random => 2,
+        }
+    }
+}
+
+/// How many points along each side of a cell [`PixelSample::Average`] reads.
+pub const AVERAGE_SAMPLES: u32 = 4;
 
 /// How the noise lightens and darkens a surface.
 ///
@@ -73,6 +110,49 @@ impl PixelNoise {
     }
 }
 
+/// How a second noise turns the colour's hue.
+///
+/// The noise reads `0..1` at each cell, as [`PixelNoise`]'s does but from its
+/// own field. A cell reading `n` has its hue turned by `shift * (2n - 1)`
+/// degrees and its saturation multiplied by `1 + saturation * (2n - 1)`, in
+/// HSV over the linear base colour; its value, the brightest channel, is kept.
+#[derive(Reflect, Clone, Copy, Debug, PartialEq)]
+#[reflect(Default, Clone, PartialEq)]
+pub struct PixelHue {
+    /// The most degrees a cell's hue turns either way. `0` turns the hue off.
+    pub shift: f32,
+    /// How far the same noise moves the saturation, `0..1`: at `0.3` cells
+    /// take 70% to 130% of their saturation. `0` leaves it.
+    pub saturation: f32,
+    /// Metres across one patch of the coarsest octave.
+    pub scale: f32,
+    /// Layers of finer noise, `1..=6`, as [`PixelNoise::octaves`].
+    pub octaves: u32,
+}
+
+impl Default for PixelHue {
+    fn default() -> Self {
+        Self {
+            shift: 0.0,
+            saturation: 0.0,
+            scale: 1.0,
+            octaves: 2,
+        }
+    }
+}
+
+impl PixelHue {
+    /// The degrees a cell whose hue noise reads `value`, `0..1`, turns its hue.
+    pub fn shift_at(&self, value: f32) -> f32 {
+        self.shift * (2.0 * value - 1.0)
+    }
+
+    /// What a cell whose hue noise reads `value` multiplies its saturation by.
+    pub fn saturation_at(&self, value: f32) -> f32 {
+        (1.0 + self.saturation * (2.0 * value - 1.0)).max(0.0)
+    }
+}
+
 /// World-space pixels and noise over a standard material.
 #[derive(Asset, AsBindGroup, Reflect, Clone, Debug)]
 #[reflect(Default, Clone)]
@@ -81,14 +161,19 @@ pub struct PixelSurface {
     /// Metres across one pixel: `0.02` is a 2 cm pixel. `0` reads the textures
     /// as the base material does.
     pub pixel_size: f32,
+    /// Where in its cell each pixel reads the textures.
+    pub sample: PixelSample,
     pub noise: PixelNoise,
+    pub hue: PixelHue,
 }
 
 impl Default for PixelSurface {
     fn default() -> Self {
         Self {
             pixel_size: 0.02,
+            sample: PixelSample::default(),
             noise: PixelNoise::default(),
+            hue: PixelHue::default(),
         }
     }
 }
@@ -102,6 +187,13 @@ pub struct PixelSurfaceUniform {
     pub noise_light_cutoff: f32,
     pub noise_dark_cutoff: f32,
     pub noise_octaves: u32,
+    /// Turns of the hue, a turn being 360 degrees.
+    pub hue_shift: f32,
+    pub hue_saturation: f32,
+    pub hue_scale: f32,
+    pub hue_octaves: u32,
+    /// [`PixelSample::index`].
+    pub sample: u32,
 }
 
 impl PixelSurface {
@@ -115,6 +207,11 @@ impl PixelSurface {
             noise_light_cutoff: self.noise.light_cutoff,
             noise_dark_cutoff: self.noise.dark_cutoff,
             noise_octaves: self.noise.octaves.clamp(1, MAX_NOISE_OCTAVES),
+            hue_shift: self.hue.shift / 360.0,
+            hue_saturation: self.hue.saturation,
+            hue_scale: self.hue.scale.max(0.001),
+            hue_octaves: self.hue.octaves.clamp(1, MAX_NOISE_OCTAVES),
+            sample: self.sample.index(),
         }
     }
 }
@@ -141,6 +238,8 @@ impl Plugin for PixelSurfacePlugin {
         app.add_plugins(MaterialPlugin::<PixelSurfaceMaterial>::default())
             .register_type::<PixelSurface>()
             .register_type::<PixelNoise>()
+            .register_type::<PixelHue>()
+            .register_type::<PixelSample>()
             .register_asset_reflect::<PixelSurfaceMaterial>()
             .register_type_data::<PixelSurfaceMaterial, bevy::reflect::std_traits::ReflectDefault>(
             );
@@ -179,6 +278,11 @@ mod tests {
             "noise_light_cutoff: f32",
             "noise_dark_cutoff: f32",
             "noise_octaves: u32",
+            "hue_shift: f32",
+            "hue_saturation: f32",
+            "hue_scale: f32",
+            "hue_octaves: u32",
+            "sample: u32",
         ] {
             let found = body[at..].find(field).unwrap_or_else(|| {
                 panic!("the shader declares `{field}` after the field above it")
@@ -192,6 +296,23 @@ mod tests {
         assert!(SHADER_SOURCE.contains(&format!(
             "const MAX_NOISE_OCTAVES: u32 = {MAX_NOISE_OCTAVES}u;"
         )));
+    }
+
+    #[test]
+    fn the_shader_reads_the_sampling_ways_by_their_numbers() {
+        assert!(
+            SHADER_SOURCE.contains(&format!("const AVERAGE_SAMPLES: u32 = {AVERAGE_SAMPLES}u;"))
+        );
+        for (way, name) in [
+            (PixelSample::Centre, "SAMPLE_CENTRE"),
+            (PixelSample::Average, "SAMPLE_AVERAGE"),
+            (PixelSample::Random, "SAMPLE_RANDOM"),
+        ] {
+            assert!(
+                SHADER_SOURCE.contains(&format!("const {name}: u32 = {}u;", way.index())),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -227,9 +348,16 @@ mod tests {
     fn the_uniform_keeps_the_dials_in_range() {
         let surface = PixelSurface {
             pixel_size: -1.0,
+            sample: PixelSample::Centre,
             noise: PixelNoise {
                 scale: 0.0,
                 octaves: 40,
+                ..default()
+            },
+            hue: PixelHue {
+                shift: 90.0,
+                scale: -1.0,
+                octaves: 0,
                 ..default()
             },
         };
@@ -237,5 +365,31 @@ mod tests {
         assert_eq!(uniform.pixel_size, 0.0);
         assert!(uniform.noise_scale > 0.0);
         assert_eq!(uniform.noise_octaves, MAX_NOISE_OCTAVES);
+        assert_eq!(uniform.hue_shift, 0.25);
+        assert!(uniform.hue_scale > 0.0);
+        assert_eq!(uniform.hue_octaves, 1);
+    }
+
+    #[test]
+    fn the_hue_turns_both_ways_and_rests_at_the_middle() {
+        let hue = PixelHue {
+            shift: 20.0,
+            saturation: 0.4,
+            ..default()
+        };
+        assert_eq!(hue.shift_at(0.5), 0.0);
+        assert!((hue.shift_at(0.0) + 20.0).abs() < 1e-6);
+        assert!((hue.shift_at(1.0) - 20.0).abs() < 1e-6);
+        assert_eq!(hue.saturation_at(0.5), 1.0);
+        assert!((hue.saturation_at(1.0) - 1.4).abs() < 1e-6);
+    }
+
+    #[test]
+    fn saturation_never_goes_below_grey() {
+        let hue = PixelHue {
+            saturation: 3.0,
+            ..default()
+        };
+        assert_eq!(hue.saturation_at(0.0), 0.0);
     }
 }

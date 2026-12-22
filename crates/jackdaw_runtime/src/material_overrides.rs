@@ -1,4 +1,9 @@
 //! Dressing a placed model's parts in the materials its [`MaterialOverrides`] names.
+//!
+//! A part no override reaches wears the material file named after its glTF
+//! material, `materials/<name>.bsn`, when the project holds one, so a model
+//! exported with a material called `concrete` wears `materials/concrete.bsn`
+//! with nothing to set. An override wins over the name.
 
 use std::collections::BTreeMap;
 
@@ -26,6 +31,14 @@ pub struct ModelMaterial(pub WornMaterial);
 
 type Overridden = Or<(With<MaterialOverrides>, With<InstanceMaterialOverrides>)>;
 
+/// The folder a glTF material's name finds its material file in.
+pub const MATERIALS_FOLDER: &str = "materials";
+
+/// The material file a glTF material of this name wears when no override names one.
+pub fn reference_by_name(name: &str) -> String {
+    format!("{MATERIALS_FOLDER}/{name}.bsn")
+}
+
 fn find_models_to_dress(
     mut commands: Commands,
     changed: Query<
@@ -36,6 +49,7 @@ fn find_models_to_dress(
         )>,
     >,
     new_parts: Query<Entity, Added<GltfMaterialName>>,
+    named_parts: Query<Entity, With<GltfMaterialName>>,
     overridden: Query<Entity, Overridden>,
     mut removed: RemovedComponents<MaterialOverrides>,
     mut removed_instance: RemovedComponents<InstanceMaterialOverrides>,
@@ -47,10 +61,13 @@ fn find_models_to_dress(
     subtrees.extend(removed_instance.read());
     let references_changed = project.is_some_and(|project| project.is_changed())
         || catalog.is_some_and(|catalog| catalog.is_changed());
-    if references_changed {
+    let parts: Vec<Entity> = if references_changed {
         subtrees.extend(overridden.iter());
-    }
-    let parts: Vec<Entity> = new_parts.iter().collect();
+        // A file named after a part's material may have come or gone.
+        named_parts.iter().collect()
+    } else {
+        new_parts.iter().collect()
+    };
     if subtrees.is_empty() && parts.is_empty() {
         return;
     }
@@ -128,7 +145,8 @@ pub fn dress_model(world: &mut World, root: Entity) {
     }
 }
 
-/// Dress one part in the material the overrides reaching it name, or give it back its own.
+/// Dress one part in the material the overrides reaching it name, else the
+/// file named after its glTF material, or give it back its own.
 pub fn dress_part(world: &mut World, part: Entity) {
     let Some(name) = world
         .get::<GltfMaterialName>(part)
@@ -136,9 +154,10 @@ pub fn dress_part(world: &mut World, part: Entity) {
     else {
         return;
     };
-    let wanted = overrides_reaching(world, part)
-        .get(&name)
-        .and_then(|reference| material_of_reference(world, reference));
+    let reference = overrides_reaching(world, part)
+        .remove(&name)
+        .unwrap_or_else(|| reference_by_name(&name));
+    let wanted = material_of_reference(world, &reference);
     let Some(wanted) = wanted else {
         give_back(world, part);
         return;
@@ -354,6 +373,88 @@ mod tests {
             WornMaterial::of(app.world(), rock),
             Some(WornMaterial::Layered(cliff)),
             "without its own entry the instance falls back to the model's"
+        );
+    }
+
+    #[test]
+    fn a_part_no_override_reaches_wears_the_file_named_after_its_material() {
+        let mut app = app();
+        let own = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let water = app
+            .world_mut()
+            .resource_mut::<Assets<WaterMaterial>>()
+            .add(WaterMaterial::default());
+        reference(&mut app, "materials/Rock.bsn", water.clone());
+        let (_, rock, moss) = model(&mut app, &own);
+        app.update();
+
+        assert_eq!(
+            WornMaterial::of(app.world(), rock),
+            Some(WornMaterial::Water(water))
+        );
+        assert_eq!(
+            WornMaterial::of(app.world(), moss),
+            Some(WornMaterial::Standard(own)),
+            "a name with no file keeps the model's own material"
+        );
+    }
+
+    #[test]
+    fn an_override_wins_over_the_file_named_after_the_material() {
+        let mut app = app();
+        let own = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let by_name = app
+            .world_mut()
+            .resource_mut::<Assets<WaterMaterial>>()
+            .add(WaterMaterial::default());
+        let chosen = app
+            .world_mut()
+            .resource_mut::<Assets<LayeredSurfaceMaterial>>()
+            .add(LayeredSurfaceMaterial::default());
+        reference(&mut app, "materials/Rock.bsn", by_name);
+        reference(&mut app, "materials/cliff.bsn", chosen.clone());
+        let (root, rock, _) = model(&mut app, &own);
+        app.world_mut()
+            .entity_mut(root)
+            .insert(overrides(&[("Rock", "materials/cliff.bsn")]));
+        app.update();
+
+        assert_eq!(
+            WornMaterial::of(app.world(), rock),
+            Some(WornMaterial::Layered(chosen))
+        );
+    }
+
+    #[test]
+    fn a_file_named_after_the_material_that_arrives_later_dresses_the_part() {
+        let mut app = app();
+        let own = app
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(StandardMaterial::default());
+        let (_, rock, _) = model(&mut app, &own);
+        app.update();
+        assert_eq!(
+            WornMaterial::of(app.world(), rock),
+            Some(WornMaterial::Standard(own))
+        );
+
+        let late = app
+            .world_mut()
+            .resource_mut::<Assets<WaterMaterial>>()
+            .add(WaterMaterial::default());
+        reference(&mut app, "materials/Rock.bsn", late.clone());
+        app.update();
+
+        assert_eq!(
+            WornMaterial::of(app.world(), rock),
+            Some(WornMaterial::Water(late))
         );
     }
 

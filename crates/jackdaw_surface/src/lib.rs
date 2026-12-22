@@ -36,7 +36,9 @@ pub mod worn;
 
 pub use environment::{EnvironmentOptOut, EnvironmentPlugin, SkyMaterial};
 pub use foliage::{Foliage, FoliageMaterial, FoliagePlugin};
-pub use pixel::{PixelNoise, PixelSurface, PixelSurfaceMaterial, PixelSurfacePlugin};
+pub use pixel::{
+    PixelHue, PixelNoise, PixelSample, PixelSurface, PixelSurfaceMaterial, PixelSurfacePlugin,
+};
 pub use probe::ReflectionProbePlugin;
 pub use shadow_views::ShadowViewCleanupPlugin;
 pub use water::{Water, WaterMaterial, WaterPlugin};
