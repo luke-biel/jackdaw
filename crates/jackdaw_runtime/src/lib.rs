@@ -119,6 +119,10 @@ pub use lod::{
     ForcedLod, LodPlugin, LodQuality, LodSwitches, LodView, level_shows, lod_distance, lod_ranges,
 };
 #[cfg(feature = "render")]
+mod gltf_lights;
+#[cfg(feature = "render")]
+pub use gltf_lights::GltfLightsPlugin;
+#[cfg(feature = "render")]
 mod material_overrides;
 #[cfg(feature = "render")]
 pub use material_overrides::{
@@ -340,6 +344,7 @@ impl Plugin for JackdawPlugin {
             jackdaw_surface::ReflectionProbePlugin,
             jackdaw_surface::ShadowViewCleanupPlugin,
             MaterialOverridesPlugin,
+            GltfLightsPlugin,
             LodPlugin,
             PixelCanvasPlugin,
         ));

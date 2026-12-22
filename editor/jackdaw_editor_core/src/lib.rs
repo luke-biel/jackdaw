@@ -476,6 +476,7 @@ impl Plugin for EditorCorePlugin {
         .add_plugins(tile_mode::plugin)
         .add_plugins(terrain_mode::plugin)
         .add_plugins(jackdaw_runtime::MaterialOverridesPlugin)
+        .add_plugins(jackdaw_runtime::GltfLightsPlugin)
         .add_plugins(jackdaw_runtime::LodPlugin)
         .add_plugins((
             lod_group::plugin,
