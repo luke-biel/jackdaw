@@ -278,14 +278,19 @@ fn give_fresh_ids(ast: &mut SceneBsnAst, repeating: &[Entity]) {
 ///
 /// The nodes inside a prefab instance carry a `PrefabEntityId` and take their
 /// ids from the prefab file, so they are left as they are. An instance root
-/// carries one too, but it is the scene's own node.
+/// carries one too, `PrefabEntityId(0)`, but it is the scene's own node. A nested
+/// instance root the outer prefab places carries the outer prefab's id for it
+/// and is the prefab's node like the others.
 pub fn name_scene_nodes(ast: &mut SceneBsnAst, registry: &bevy::reflect::TypeRegistry) {
     let mut ids = HashSet::new();
     let mut unnamed = Vec::new();
     let mut repeating = Vec::new();
     for walked in walk_nodes(ast, registry) {
+        let placed_by_prefab = walked.inherited
+            && crate::prefab::resolver_bsn::read_prefab_entity_id(ast, walked.node) != Some(0);
+        let scene_owns = (walked.instance_root && !placed_by_prefab) || !walked.inherited;
         match ast.stable_id_of(walked.node) {
-            None if walked.instance_root || !walked.inherited => unnamed.push(walked.node),
+            None if scene_owns => unnamed.push(walked.node),
             Some(id) if !walked.inherited && !ids.insert(id) => repeating.push(walked.node),
             _ => {}
         }

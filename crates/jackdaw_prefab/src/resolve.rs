@@ -447,7 +447,8 @@ fn prefab_match_id_value(prefab: &SceneBsnAst, node: Entity) -> Option<(String, 
 /// Reduce inherited descendants of prefab instances to sparse override entries
 /// by stripping components that match the prefab entry's baseline. A node
 /// qualifies when it carries a `PrefabEntityId`, does not carry `IsA`, and has an
-/// `IsA` ancestor resolving to a known prefab. `PrefabEntityId` is always kept.
+/// `IsA` ancestor resolving to a known prefab. An entry left holding nothing but
+/// its `PrefabEntityId` is dropped, see [`sparsify_against_baselines`].
 ///
 /// The capture-path inverse of [`resolve_scene`]. `filed_name` says what a
 /// reference is called once its file is known, so a baseline spelling an asset by
@@ -472,6 +473,11 @@ pub fn sparsify_inherited_descendants(
 
 /// [`sparsify_inherited_descendants`] reading each source's baseline from
 /// `get_baseline`, for a caller that keeps baselines between passes.
+///
+/// An inherited entry left with nothing the prefab does not already say, in the
+/// place the prefab puts it, is dropped with its emptied subtree, since resolve
+/// materializes it again: an instance saves as its `IsA` and its overrides. See
+/// [`drop_bare_entries`] for when an entry stays.
 pub fn sparsify_against_baselines(
     ast: &mut SceneBsnAst,
     get_baseline: &BaselineLookup,
@@ -492,7 +498,8 @@ pub fn sparsify_against_baselines(
         .collect();
     let parent_of = |node: Entity| parents.get(&node).copied();
     let mut scopes = Scopes::new(Box::new(get_baseline));
-    for node in nodes {
+    let mut entries: HashMap<Entity, InstanceEntry<'_>> = HashMap::default();
+    for &node in &nodes {
         // Instance roots sparsify against the entry resolve fills them from: their
         // own prefab's root, or the outer prefab's entry for a nested instance.
         // Without the inverse those values read as authored overrides and prefab
@@ -513,6 +520,14 @@ pub fn sparsify_against_baselines(
             if nested {
                 keep_own_deletions(ast, node, prefab, entry);
             }
+            entries.insert(
+                node,
+                InstanceEntry {
+                    document: prefab,
+                    entry,
+                    inherited: nested,
+                },
+            );
             continue;
         }
         let Some(peid) = read_prefab_entity_id(ast, node) else {
@@ -554,6 +569,142 @@ pub fn sparsify_against_baselines(
             }
             ast.world.despawn(patch);
         }
+        entries.insert(
+            node,
+            InstanceEntry {
+                document: prefab,
+                entry: prefab_match,
+                inherited: true,
+            },
+        );
+    }
+    drop_bare_entries(ast, &nodes, &parent_of, &entries);
+}
+
+/// The prefab entry a node of an instance was sparsified against.
+#[derive(Clone, Copy)]
+struct InstanceEntry<'a> {
+    document: &'a SceneBsnAst,
+    entry: Entity,
+    /// Whether the prefab places the node, rather than the scene placing it as
+    /// an instance root of its own.
+    inherited: bool,
+}
+
+/// Drop the inherited entries that say nothing resolve would not fill in again.
+///
+/// An entry goes when it holds only its `PrefabEntityId` (a nested instance root
+/// also its `IsA`, naming the entry's source and deleting nothing of its own),
+/// has no name, no children left, and sits under the node its prefab entry's
+/// parent fills. Resolve appends the entries it fills after the ones a scene
+/// holds, so of each parent's children only a run at the end goes, and only
+/// when that run is in the prefab's order: the children keep their order.
+///
+/// `nodes` lists every node with each parent before its children.
+fn drop_bare_entries(
+    ast: &mut SceneBsnAst,
+    nodes: &[Entity],
+    parent_of: &dyn Fn(Entity) -> Option<Entity>,
+    entries: &HashMap<Entity, InstanceEntry<'_>>,
+) {
+    for &parent in nodes.iter().rev() {
+        let Some(placed) = entries.get(&parent) else {
+            continue;
+        };
+        let children = ast.get_children_ast(parent);
+        let kept = children
+            .iter()
+            .rposition(|&child| !is_bare_entry(ast, child, parent_of, entries))
+            .map_or(0, |last| last + 1);
+        let dropped = &children[kept..];
+        if dropped.is_empty() {
+            continue;
+        }
+        let siblings = placed.document.get_children_ast(placed.entry);
+        let places: Vec<Option<usize>> = dropped
+            .iter()
+            .map(|child| {
+                let entry = entries.get(child)?.entry;
+                siblings.iter().position(|&sibling| sibling == entry)
+            })
+            .collect();
+        let in_prefab_order = places
+            .windows(2)
+            .all(|pair| matches!(pair, [Some(a), Some(b)] if a < b));
+        if !in_prefab_order {
+            continue;
+        }
+        for &child in dropped {
+            ast.remove_child_from_ast(parent, child);
+            if let Some(ecs) = ast.ecs_for_ast(child) {
+                ast.unlink(ecs);
+            }
+        }
+        drop_empty_children(ast, parent);
+    }
+}
+
+/// Whether `node` is an inherited entry holding nothing of its own, in the place
+/// its prefab puts it, its own subtree already dropped.
+fn is_bare_entry(
+    ast: &SceneBsnAst,
+    node: Entity,
+    parent_of: &dyn Fn(Entity) -> Option<Entity>,
+    entries: &HashMap<Entity, InstanceEntry<'_>>,
+) -> bool {
+    let Some(placed) = entries.get(&node).filter(|placed| placed.inherited) else {
+        return false;
+    };
+    let in_place = parent_of(node)
+        .and_then(|parent| entries.get(&parent))
+        .is_some_and(|parent| {
+            std::ptr::eq(parent.document, placed.document)
+                && placed.document.ast_parent_of(placed.entry) == Some(parent.entry)
+        });
+    if !in_place || !ast.get_children_ast(node).is_empty() {
+        return false;
+    }
+    let Some(patches) = ast.get_patches(node) else {
+        return false;
+    };
+    let only_ids = patches.0.iter().all(|&patch| match ast.get_patch(patch) {
+        Some(BsnPatch::Children(children)) => children.is_empty(),
+        Some(patch) => matches!(
+            jackdaw_bsn::patch_type_path(patch),
+            Some(PREFAB_ENTITY_ID_TYPE | ISA_TYPE)
+        ),
+        None => true,
+    });
+    if !only_ids {
+        return false;
+    }
+    ast.find_patch_by_type_path(node, ISA_TYPE).is_none()
+        || (read_isa_deleted(ast, node).is_empty()
+            && read_isa_source(ast, node).is_some()
+            && read_isa_source(ast, node) == read_isa_source(placed.document, placed.entry))
+}
+
+/// Remove the `Children` relations of `node` that list no child.
+fn drop_empty_children(ast: &mut SceneBsnAst, node: Entity) {
+    let Some(patches) = ast.get_patches(node) else {
+        return;
+    };
+    let empty: Vec<Entity> = patches
+        .0
+        .iter()
+        .copied()
+        .filter(|&patch| {
+            matches!(ast.get_patch(patch), Some(BsnPatch::Children(children)) if children.is_empty())
+        })
+        .collect();
+    if empty.is_empty() {
+        return;
+    }
+    if let Some(patches) = ast.get_patches_mut(node) {
+        patches.0.retain(|patch| !empty.contains(patch));
+    }
+    for patch in empty {
+        ast.world.despawn(patch);
     }
 }
 
@@ -1389,13 +1540,10 @@ mod tests {
         let mut stripped = clone_scene(&resolved);
         sparsify_inherited_descendants(&mut stripped, &get, &|_| None);
 
-        // The stripped inherited child kept only its PrefabEntityId (its
-        // Transform and Mesh matched the baseline).
+        // The inherited child's Transform and Mesh matched the baseline, so
+        // nothing of it is left to save.
         let stripped_root = stripped.roots[0];
-        let stripped_child = stripped.get_children_ast(stripped_root)[0];
-        let mut remaining = stripped.component_type_paths(stripped_child);
-        remaining.sort();
-        assert_eq!(remaining, vec![PREFAB_ENTITY_ID_TYPE.to_string()]);
+        assert!(stripped.get_children_ast(stripped_root).is_empty());
 
         let reresolved = resolve_scene(&stripped, &get).expect("re-resolves");
         let a_root = resolved.roots[0];

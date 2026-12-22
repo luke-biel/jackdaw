@@ -14,6 +14,7 @@ mod jsn_to_bsn;
 mod load_progress;
 mod moved_type_paths;
 mod native_dialogs;
+mod nested_prefab_save;
 mod physics_round_trip;
 mod save_baseline;
 mod save_worker;

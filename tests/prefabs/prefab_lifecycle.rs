@@ -3641,20 +3641,14 @@ fn apply_ast_with_override_entries_resolves_inherited_components() {
         std::path::Path::new(""),
     );
 
-    // The test is meaningful only if the sparsify ran.
+    // The test is meaningful only if the sparsify ran: the inherited child
+    // matches the prefab, so the snapshot holds no entry for it.
     let snapshot_ast = bsn_ast(&snapshot_text);
-    let override_node = snapshot_ast
-        .find_node_by_component_int(PEID_TYPE, 1)
-        .expect("snapshot contains a sparse override entry for the inherited child");
     assert!(
         snapshot_ast
-            .find_patch_by_type_path(override_node, ISA_TYPE)
+            .find_node_by_component_int(PEID_TYPE, 1)
             .is_none(),
-        "the override entry is a descendant, not the instance root"
-    );
-    assert!(
-        snapshot_ast.get_name(override_node).is_none(),
-        "sparse override omits the Name (matches prefab baseline)"
+        "an inherited child with no override saves no entry; got {snapshot_text}"
     );
 
     jackdaw::prefab::watcher::respawn_from_sparse_text(app.world_mut(), &snapshot_text);
@@ -4625,11 +4619,11 @@ fn set_live_field(app: &mut App, id: u64, field_path: &str, value: f64) {
     );
 }
 
+/// The field the saved scene overrides on the node numbered `id`. A node with no
+/// override saves no entry, and so overrides nothing.
 fn saved_field(text: &str, id: u64, field_path: &str) -> Option<jackdaw_bsn::BsnValue> {
     let ast = bsn_ast(text);
-    let node = ast
-        .find_node_by_component_int(PEID_TYPE, id)
-        .expect("the saved scene holds the node");
+    let node = ast.find_node_by_component_int(PEID_TYPE, id)?;
     jackdaw_bsn::get_bsn_field(&ast, node, TRANSFORM_TYPE, field_path)
 }
 

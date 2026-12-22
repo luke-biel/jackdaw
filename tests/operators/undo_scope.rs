@@ -1698,13 +1698,31 @@ fn pasting_a_copy_of_an_inner_node_adds_no_override_of_the_original() {
         .remove_resource::<jackdaw::entity_ops::SystemClipboard>();
     pack_hut(&mut app);
     let inner = holder_placed(&mut app, "Wall", true);
+    // The saved nodes numbered 2 that hold more than the number: overrides of
+    // the inner node, or a copy that took its file id.
     let overrides = |app: &mut App| {
-        saved_text(app, dir.path())
-            .matches("PrefabEntityId(2)")
+        let text = saved_text(app, dir.path());
+        let ast = jackdaw_bsn::parse_bsn_text(&text).expect("the file parses");
+        ast.entities_with_component("jackdaw::prefab::components::PrefabEntityId")
+            .into_iter()
+            .filter(|&node| {
+                matches!(
+                    jackdaw_bsn::get_bsn_field(
+                        &ast,
+                        node,
+                        "jackdaw::prefab::components::PrefabEntityId",
+                        "0"
+                    ),
+                    Some(jackdaw_bsn::BsnValue::Int(2))
+                ) && (ast.component_type_paths(node).len() > 1 || ast.get_name(node).is_some())
+            })
             .count()
     };
     let before = overrides(&mut app);
-    assert_eq!(before, 1, "the instance has one entry for the inner node");
+    assert_eq!(
+        before, 0,
+        "the instance overrides nothing on the inner node"
+    );
 
     let brushes = brushes_of(&mut app).len();
     select(&mut app, inner);
