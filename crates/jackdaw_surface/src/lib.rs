@@ -2,7 +2,9 @@
 //!
 //! [`LayeredSurface`] carries a second surface on a mesh's upward faces;
 //! [`foliage::Foliage`] blows with the scene's wind and passes light through
-//! its leaves; [`water::Water`] draws a lake, a river or a sea.
+//! its leaves; [`water::Water`] draws a lake, a river or a sea;
+//! [`pixel::PixelSurface`] draws a standard material in coarse world-space
+//! pixels mottled by noise.
 //! [`environment::EnvironmentPlugin`] dresses the cameras in the scene's sky,
 //! fog, ambient light and grading.
 //!
@@ -26,6 +28,7 @@
 
 pub mod environment;
 pub mod foliage;
+pub mod pixel;
 pub mod probe;
 pub mod shadow_views;
 pub mod water;
@@ -33,6 +36,7 @@ pub mod worn;
 
 pub use environment::{EnvironmentOptOut, EnvironmentPlugin, SkyMaterial};
 pub use foliage::{Foliage, FoliageMaterial, FoliagePlugin};
+pub use pixel::{PixelNoise, PixelSurface, PixelSurfaceMaterial, PixelSurfacePlugin};
 pub use probe::ReflectionProbePlugin;
 pub use shadow_views::ShadowViewCleanupPlugin;
 pub use water::{Water, WaterMaterial, WaterPlugin};

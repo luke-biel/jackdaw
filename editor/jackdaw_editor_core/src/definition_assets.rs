@@ -1379,8 +1379,11 @@ pub const FOLIAGE_KIND: &str = "foliage";
 /// The kind a material that draws a lake, a river or a sea holds.
 pub const WATER_KIND: &str = "water";
 
+/// The kind a material drawn in coarse world-space pixels mottled by noise holds.
+pub const PIXEL_SURFACE_KIND: &str = "pixel_surface";
+
 /// The types the editor has compiled in.
-fn compiled_kinds() -> [AssetKind; 6] {
+fn compiled_kinds() -> [AssetKind; 7] {
     use jackdaw_api_internal::lucide_icons::Icon;
     [
         AssetKind::compiled(
@@ -1415,6 +1418,12 @@ fn compiled_kinds() -> [AssetKind; 6] {
             <jackdaw_surface::WaterMaterial as bevy::reflect::TypePath>::type_path(),
         )
         .with_icon(Icon::Waves),
+        AssetKind::compiled(
+            PIXEL_SURFACE_KIND,
+            "Pixel Surface",
+            <jackdaw_surface::PixelSurfaceMaterial as bevy::reflect::TypePath>::type_path(),
+        )
+        .with_icon(Icon::Grid3x3),
     ]
 }
 

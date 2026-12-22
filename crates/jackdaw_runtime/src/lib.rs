@@ -335,6 +335,7 @@ impl Plugin for JackdawPlugin {
             jackdaw_surface::LayeredSurfacePlugin,
             jackdaw_surface::FoliagePlugin,
             jackdaw_surface::WaterPlugin,
+            jackdaw_surface::PixelSurfacePlugin,
             jackdaw_surface::EnvironmentPlugin,
             jackdaw_surface::ReflectionProbePlugin,
             jackdaw_surface::ShadowViewCleanupPlugin,

@@ -4,7 +4,7 @@
 //! Unlit, lighting only and wireframe swap each mesh's [`StandardMaterial`]
 //! for a derived one while they last and put the mesh's own back afterwards;
 //! the derived materials are made once per source material. A mesh wearing a
-//! [`StandardMaterial`] extension (layered surfaces, foliage, water) is drawn
+//! [`StandardMaterial`] extension (layered surfaces, foliage, water, pixel surfaces) is drawn
 //! with a plain one derived from the extension's base. Terrain keeps its own
 //! material. A view setting: the saved scene keeps its own materials.
 
@@ -30,6 +30,7 @@ impl Plugin for ViewModesPlugin {
                 shade_extended_meshes::<jackdaw_surface::LayeredSurface>,
                 shade_extended_meshes::<jackdaw_surface::Foliage>,
                 shade_extended_meshes::<jackdaw_surface::Water>,
+                shade_extended_meshes::<jackdaw_surface::PixelSurface>,
             ),
         );
     }

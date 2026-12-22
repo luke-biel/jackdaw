@@ -7,7 +7,7 @@
 //! Materials panel - passes a [`WornMaterial`] so neither side has to know
 //! which kind it holds.
 
-use crate::{FoliageMaterial, LayeredSurfaceMaterial, WaterMaterial};
+use crate::{FoliageMaterial, LayeredSurfaceMaterial, PixelSurfaceMaterial, WaterMaterial};
 use bevy::asset::UntypedHandle;
 use bevy::prelude::*;
 
@@ -22,6 +22,7 @@ pub enum WornMaterial {
     Layered(Handle<LayeredSurfaceMaterial>),
     Foliage(Handle<FoliageMaterial>),
     Water(Handle<WaterMaterial>),
+    Pixel(Handle<PixelSurfaceMaterial>),
 }
 
 impl WornMaterial {
@@ -35,6 +36,9 @@ impl WornMaterial {
         }
         if let Some(foliage) = world.get::<MeshMaterial3d<FoliageMaterial>>(entity) {
             return Some(Self::Foliage(foliage.0.clone()));
+        }
+        if let Some(pixel) = world.get::<MeshMaterial3d<PixelSurfaceMaterial>>(entity) {
+            return Some(Self::Pixel(pixel.0.clone()));
         }
         world
             .get::<MeshMaterial3d<WaterMaterial>>(entity)
@@ -52,6 +56,9 @@ impl WornMaterial {
         if let Ok(foliage) = handle.clone().try_typed::<FoliageMaterial>() {
             return Some(Self::Foliage(foliage));
         }
+        if let Ok(pixel) = handle.clone().try_typed::<PixelSurfaceMaterial>() {
+            return Some(Self::Pixel(pixel));
+        }
         handle.try_typed::<WaterMaterial>().ok().map(Self::Water)
     }
 
@@ -64,11 +71,13 @@ impl WornMaterial {
         node.remove::<MeshMaterial3d<LayeredSurfaceMaterial>>();
         node.remove::<MeshMaterial3d<FoliageMaterial>>();
         node.remove::<MeshMaterial3d<WaterMaterial>>();
+        node.remove::<MeshMaterial3d<PixelSurfaceMaterial>>();
         match self {
             Self::Standard(handle) => node.insert(MeshMaterial3d(handle.clone())),
             Self::Layered(handle) => node.insert(MeshMaterial3d(handle.clone())),
             Self::Foliage(handle) => node.insert(MeshMaterial3d(handle.clone())),
             Self::Water(handle) => node.insert(MeshMaterial3d(handle.clone())),
+            Self::Pixel(handle) => node.insert(MeshMaterial3d(handle.clone())),
         };
         mark_for_respecialization(world, entity);
     }
@@ -80,6 +89,7 @@ impl WornMaterial {
             Self::Layered(_) => layered_material_component(),
             Self::Foliage(_) => foliage_material_component(),
             Self::Water(_) => water_material_component(),
+            Self::Pixel(_) => pixel_material_component(),
         }
     }
 
@@ -89,6 +99,7 @@ impl WornMaterial {
             Self::Layered(handle) => handle.clone().untyped(),
             Self::Foliage(handle) => handle.clone().untyped(),
             Self::Water(handle) => handle.clone().untyped(),
+            Self::Pixel(handle) => handle.clone().untyped(),
         }
     }
 
@@ -97,7 +108,7 @@ impl WornMaterial {
     pub fn standard(&self) -> Option<&Handle<StandardMaterial>> {
         match self {
             Self::Standard(handle) => Some(handle),
-            Self::Layered(_) | Self::Foliage(_) | Self::Water(_) => None,
+            Self::Layered(_) | Self::Foliage(_) | Self::Water(_) | Self::Pixel(_) => None,
         }
     }
 
@@ -108,6 +119,7 @@ impl WornMaterial {
             Self::Layered(handle) => *handle == Handle::default(),
             Self::Foliage(handle) => *handle == Handle::default(),
             Self::Water(handle) => *handle == Handle::default(),
+            Self::Pixel(handle) => *handle == Handle::default(),
         }
     }
 }
@@ -155,12 +167,19 @@ pub fn water_material_component() -> &'static str {
     <MeshMaterial3d<WaterMaterial> as TypePath>::type_path()
 }
 
+/// Reflect type path of the component a mesh wears a pixel surface on.
+pub fn pixel_material_component() -> &'static str {
+    use bevy::reflect::TypePath;
+    <MeshMaterial3d<PixelSurfaceMaterial> as TypePath>::type_path()
+}
+
 /// The component type paths a mesh can wear a material on.
-pub fn material_component_paths() -> [&'static str; 4] {
+pub fn material_component_paths() -> [&'static str; 5] {
     [
         STANDARD_MATERIAL_COMPONENT,
         layered_material_component(),
         foliage_material_component(),
         water_material_component(),
+        pixel_material_component(),
     ]
 }
