@@ -14,12 +14,22 @@
 //! the same order: no level file the cameras want is asked for until every
 //! group draws something, and the files no camera wants yet come last.
 //!
+//! A camera zoomed in past [`LiveLevelSettings::unzoomed_fov`] sees detail much
+//! further out, but only in the direction it looks. What stands in its view
+//! gets the levels its zoom asks for; everything else keeps the levels the
+//! camera would want unzoomed, which stand in for the detail nobody sees.
+//!
+//! A level brings the lamps of its model with it. Those of a level only a
+//! zoomed camera wants cast no shadows.
+//!
 //! A native Bevy mesh-LOD component, picking the level per view in the render
 //! world, would make this unnecessary.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bevy::camera::CameraProjection;
+use bevy::camera::primitives::{Aabb, Frustum, Sphere};
 use bevy::camera::visibility::{RenderLayers, VisibilityRange, VisibilitySystems};
 use bevy::gltf::{GltfAssetLabel, GltfMaterialName};
 use bevy::prelude::*;
@@ -28,11 +38,13 @@ use bevy::world_serialization::{
     InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner,
 };
 use jackdaw_scene_types::model_import::{ModelLevels, ModelLodIndex};
-use jackdaw_scene_types::model_parts::{FlatModel, ModelParts, source_path, split_nodes_key};
+use jackdaw_scene_types::model_parts::{
+    FlatModel, LampLight, ModelParts, source_path, split_nodes_key,
+};
 use jackdaw_scene_types::{GltfSource, LodGroup};
 
 use crate::frame_work::FramePace;
-use crate::lod::{ForcedLod, LodSwitches, level_shows};
+use crate::lod::{ForcedLod, LodSwitches, LodView, level_shows};
 
 /// Places and retires live LOD levels as the cameras move.
 pub struct LiveLevelsPlugin;
@@ -50,6 +62,7 @@ impl Plugin for LiveLevelsPlugin {
                     (track_groups, track_model_levels),
                     select_live_levels,
                     place_live_levels,
+                    shade_lamps,
                 )
                     .chain()
                     .after(TransformSystems::Propagate)
@@ -71,6 +84,11 @@ pub struct LiveLevelSettings {
     /// until the levels near the player are in turns this off and waits for
     /// [`LiveLevelProgress::is_refined`].
     pub stand_ins: bool,
+    /// The vertical field of view, in radians, the scene is seen through when
+    /// nothing is zoomed in. A narrower view then brings in detail only for
+    /// what it looks at. `None` places the levels any zoom asks for all around
+    /// the camera.
+    pub unzoomed_fov: Option<f32>,
 }
 
 impl Default for LiveLevelSettings {
@@ -79,6 +97,7 @@ impl Default for LiveLevelSettings {
             budget: Duration::from_millis(2),
             opening_budget: Duration::from_millis(12),
             stand_ins: true,
+            unzoomed_fov: None,
         }
     }
 }
@@ -121,6 +140,14 @@ pub struct LodPart;
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LodPartLevel(pub usize);
 
+/// A lamp of a live level, a [`LodPart`] too. It casts shadows while its level
+/// is wanted without a zoom and `shadows` is set. Derived, never saved.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct LodLamp {
+    /// Whether the model's file has the lamp cast shadows.
+    pub shadows: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum LevelSource {
     /// A model placed as parts while the level is live.
@@ -139,9 +166,30 @@ struct LiveLevel {
     parts: Vec<Entity>,
     /// The frame the parts were placed on, while they are in.
     placed_at: Option<u32>,
+    /// The model the parts were placed from, while they are in.
+    placed_from: Option<Arc<FlatModel>>,
 }
 
 impl LiveLevel {
+    fn new(node: Entity, source: LevelSource) -> Self {
+        Self {
+            node,
+            source,
+            parts: Vec::new(),
+            placed_at: None,
+            placed_from: None,
+        }
+    }
+
+    /// Whether the parts are of a model whose file has changed since.
+    fn is_outdated(&self, models: &ModelParts) -> bool {
+        let (Some(from), LevelSource::Model { path, .. }) = (&self.placed_from, &self.source)
+        else {
+            return false;
+        };
+        models.get(path).is_some_and(|now| !Arc::ptr_eq(now, from))
+    }
+
     fn is_ready(&self) -> bool {
         self.source == LevelSource::Fixed || self.placed_at.is_some()
     }
@@ -161,13 +209,31 @@ impl LiveLevel {
 #[derive(Component, Debug, Default)]
 pub struct LiveLevels {
     levels: Vec<LiveLevel>,
+    choice: LevelChoice,
+}
+
+/// The levels of one group the cameras call for, one bit each, level 0 lowest.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct LevelChoice {
+    /// To be placed.
     wanted: u32,
+    /// Whose distances hold a camera, so some ready level has to draw there.
+    /// Differs from `wanted` only for a group out of a zoomed camera's view.
+    spanned: u32,
+    /// Wanted by a camera whatever it looks at and however it is zoomed.
+    near: u32,
 }
 
 impl LiveLevels {
-    /// The levels some camera wants, one bit each, level 0 lowest.
+    /// The levels some camera wants placed, one bit each, level 0 lowest.
     pub fn wanted(&self) -> u32 {
-        self.wanted
+        self.choice.wanted
+    }
+
+    /// The levels at whose distances some camera stands, as [`Self::wanted`].
+    /// A level spanned and not ready has another drawn in its place.
+    pub fn spanned(&self) -> u32 {
+        self.choice.spanned
     }
 
     /// The levels in the world and ready to draw, one bit each.
@@ -177,12 +243,12 @@ impl LiveLevels {
 
     /// Whether the group draws something wherever a camera wants it.
     pub fn is_drawn(&self) -> bool {
-        self.wanted == 0 || self.ready() != 0
+        self.wanted() == 0 || self.ready() != 0
     }
 
     /// Whether every level the cameras want is in.
     pub fn is_refined(&self) -> bool {
-        self.wanted & !self.ready() == 0
+        self.wanted() & !self.ready() == 0
     }
 
     /// The node of each level, in order. A group that names its levels' model
@@ -236,7 +302,7 @@ fn bits(set: impl Iterator<Item = bool>) -> u32 {
     )
 }
 
-/// The level standing in for a wanted level that is not in: the nearest
+/// The level standing in for a spanned level that is not in: the nearest
 /// ready level, a coarser one first.
 fn stand_in(missing: usize, ready: u32, count: usize) -> Option<usize> {
     (missing + 1..count)
@@ -245,10 +311,10 @@ fn stand_in(missing: usize, ready: u32, count: usize) -> Option<usize> {
 }
 
 /// The range each ready level draws over: its own, stretched over the range
-/// of every wanted level it stands in for. `None` for a level not in.
+/// of every spanned level it stands in for. `None` for a level not in.
 pub fn drawn_ranges(
     switches: &[VisibilityRange],
-    wanted: u32,
+    spanned: u32,
     ready: u32,
 ) -> Vec<Option<VisibilityRange>> {
     let count = switches.len();
@@ -257,7 +323,7 @@ pub fn drawn_ranges(
         .enumerate()
         .map(|(level, range)| (ready & bit(level) != 0).then(|| range.clone()))
         .collect();
-    for missing in (0..count).filter(|level| wanted & !ready & bit(*level) != 0) {
+    for missing in (0..count).filter(|level| spanned & !ready & bit(*level) != 0) {
         let Some(cover) = stand_in(missing, ready, count) else {
             continue;
         };
@@ -275,10 +341,10 @@ pub fn drawn_ranges(
 }
 
 /// The levels a group needs in: those wanted, and those standing in for a
-/// wanted level that is not.
-fn needed(wanted: u32, ready: u32, count: usize) -> u32 {
-    let mut needed = wanted;
-    for missing in (0..count).filter(|level| wanted & !ready & bit(*level) != 0) {
+/// spanned level that is not.
+fn needed(choice: LevelChoice, ready: u32, count: usize) -> u32 {
+    let mut needed = choice.wanted;
+    for missing in (0..count).filter(|level| choice.spanned & !ready & bit(*level) != 0) {
         if let Some(cover) = stand_in(missing, ready, count) {
             needed |= bit(cover);
         }
@@ -303,6 +369,12 @@ const JUMP_SPEED: f32 = 200.0;
 /// Frames a level stays after the one that replaces it is placed, so the new
 /// one has drawn before the old one goes.
 const SETTLE_FRAMES: u32 = 2;
+
+/// How much wider than a zoomed camera's view the detail its zoom asks for
+/// comes in, and how much wider it has to look away before that detail goes:
+/// a pan then finds the detail already there.
+const ADD_VIEW: f32 = 1.5;
+const KEEP_VIEW: f32 = 2.5;
 
 fn wants(range: &VisibilityRange, distance: f32, keep: bool, lead: f32) -> bool {
     if range.end_margin.end <= range.start_margin.start {
@@ -340,6 +412,8 @@ struct LevelQueue {
     frame: u32,
     /// The camera positions the levels were last chosen for.
     viewed: Vec<Vec3>,
+    /// The way each zoomed camera looked and its field of view then.
+    zoomed: Vec<(Quat, f32)>,
     viewed_at: Option<Instant>,
     lead: f32,
     /// Something other than a camera changed what is wanted.
@@ -361,6 +435,7 @@ impl Default for LevelQueue {
             retiring: Vec::new(),
             frame: 0,
             viewed: Vec::new(),
+            zoomed: Vec::new(),
             viewed_at: None,
             lead: 0.0,
             dirty: true,
@@ -416,18 +491,16 @@ fn track_groups(
                 }
                 let model = source_path(own);
                 (0..lod.levels.len())
-                    .map(|index| LiveLevel {
-                        node: group,
-                        source: if level_shows(lod, index) {
+                    .map(|index| {
+                        let source = if level_shows(lod, index) {
                             LevelSource::Model {
                                 path: LodGroup::implied_level_path(&model, index),
                                 scene_index: own.scene_index,
                             }
                         } else {
                             LevelSource::Absent
-                        },
-                        parts: Vec::new(),
-                        placed_at: None,
+                        };
+                        LiveLevel::new(group, source)
                     })
                     .collect()
             }
@@ -446,12 +519,7 @@ fn track_groups(
                         },
                         Err(_) => LevelSource::Fixed,
                     };
-                    LiveLevel {
-                        node,
-                        source,
-                        parts: Vec::new(),
-                        placed_at: None,
-                    }
+                    LiveLevel::new(node, source)
                 })
                 .collect(),
         };
@@ -483,18 +551,16 @@ fn track_model_levels(
             .models
             .iter()
             .enumerate()
-            .map(|(index, path)| LiveLevel {
-                node: entity,
-                source: if level_shows(&model.group, index) {
+            .map(|(index, path)| {
+                let source = if level_shows(&model.group, index) {
                     LevelSource::Model {
                         path: path.clone(),
                         scene_index: 0,
                     }
                 } else {
                     LevelSource::Absent
-                },
-                parts: Vec::new(),
-                placed_at: None,
+                };
+                LiveLevel::new(entity, source)
             })
             .collect();
         keep_levels(&mut commands, entity, levels, live, &mut models, &mut queue);
@@ -514,7 +580,10 @@ fn keep_levels(
     for node in std::iter::once(group).chain(levels.iter().map(|level| level.node)) {
         commands.entity(node).insert_if_new(Visibility::default());
     }
-    let mut fresh = LiveLevels { levels, wanted: 0 };
+    let mut fresh = LiveLevels {
+        levels,
+        choice: LevelChoice::default(),
+    };
     if let Some(mut live) = live {
         if live
             .levels
@@ -530,6 +599,7 @@ fn keep_levels(
                 Some(new) if new.node == old.node && new.source == old.source => {
                     new.parts = old.parts;
                     new.placed_at = old.placed_at;
+                    new.placed_from = old.placed_from;
                 }
                 _ => despawn_parts(commands, &old.parts),
             }
@@ -603,10 +673,140 @@ type Views<'w, 's> = Query<
     (
         &'static Camera,
         &'static GlobalTransform,
+        &'static Projection,
         Option<&'static RenderLayers>,
     ),
     With<Camera3d>,
 >;
+
+/// A camera levels are chosen for.
+struct View {
+    at: Vec3,
+    layers: RenderLayers,
+    zoom: Option<ZoomedView>,
+}
+
+/// What a zoomed camera sees, widened as the detail there comes in and goes.
+struct ZoomedView {
+    /// How many times closer than unzoomed everything looks.
+    factor: f32,
+    add: Frustum,
+    keep: Frustum,
+}
+
+impl ZoomedView {
+    /// The view through `projection`, when `measured`, the view the switches
+    /// stand for, is narrower than `unzoomed_fov`.
+    fn of(
+        projection: &Projection,
+        placed: &GlobalTransform,
+        measured: &LodView,
+        unzoomed_fov: Option<f32>,
+    ) -> Option<Self> {
+        let Projection::Perspective(lens) = projection else {
+            return None;
+        };
+        if measured.half_fov_tan <= 0.0 {
+            return None;
+        }
+        let factor = (unzoomed_fov? / 2.0).tan() / measured.half_fov_tan;
+        let half_fov_tan = (lens.fov / 2.0).tan();
+        let widened = |by: f32| {
+            PerspectiveProjection {
+                fov: 2.0 * (half_fov_tan * by).atan(),
+                ..lens.clone()
+            }
+            .compute_frustum(placed)
+        };
+        (factor > 1.0 + 1e-3).then(|| Self {
+            factor,
+            add: widened(ADD_VIEW),
+            keep: widened(KEEP_VIEW),
+        })
+    }
+}
+
+/// The space a group fills.
+enum Extent {
+    /// The bounds of its model.
+    Model(Aabb, GlobalTransform),
+    /// Anywhere within its size of where it stands, until its model is in.
+    Around(Sphere),
+}
+
+impl Extent {
+    fn is_in(&self, view: &Frustum) -> bool {
+        match self {
+            Self::Model(bounds, placed) => {
+                view.intersects_obb(bounds, &placed.affine(), true, false)
+            }
+            Self::Around(sphere) => view.intersects_sphere(sphere, false),
+        }
+    }
+}
+
+fn extent(
+    live: &LiveLevels,
+    placed: &GlobalTransform,
+    size: f32,
+    nodes: &Query<&GlobalTransform>,
+    models: &ModelParts,
+) -> Extent {
+    live.model_levels()
+        .find_map(|(level, path)| {
+            let node = nodes.get(live.levels[level].node).ok()?;
+            Some(Extent::Model(models.get(path)?.bounds, *node))
+        })
+        .unwrap_or_else(|| {
+            Extent::Around(Sphere {
+                center: placed.translation_vec3a(),
+                radius: size,
+            })
+        })
+}
+
+/// The levels `views` call for of the group standing at `at`, which holds the
+/// levels `ready`. `extent` gives the space the group fills.
+fn choose(
+    views: &[&View],
+    levels: &[LiveLevel],
+    switches: &[VisibilityRange],
+    ready: u32,
+    at: Vec3,
+    lead: f32,
+    extent: impl Fn() -> Extent,
+) -> LevelChoice {
+    let wanted_at = |distance: f32| {
+        bits(levels.iter().enumerate().map(|(index, level)| {
+            level.source != LevelSource::Absent
+                && switches
+                    .get(index)
+                    .is_some_and(|range| wants(range, distance, ready & bit(index) != 0, lead))
+        }))
+    };
+    let mut choice = LevelChoice::default();
+    for view in views {
+        let distance = view.at.distance(at);
+        let spanned = wanted_at(distance);
+        choice.spanned |= spanned;
+        let Some(zoom) = &view.zoom else {
+            choice.near |= spanned;
+            choice.wanted |= spanned;
+            continue;
+        };
+        // The switches are measured for the zoomed view, so unzoomed they
+        // stand at this many times the distance.
+        let near = wanted_at(distance * zoom.factor);
+        choice.near |= near;
+        let sought = spanned & !near;
+        let kept = sought & ready;
+        let extent = (sought != 0).then(&extent);
+        let seen = extent
+            .is_some_and(|extent| extent.is_in(&zoom.add) || kept != 0 && extent.is_in(&zoom.keep));
+        choice.wanted |= if seen { spanned } else { near };
+    }
+    choice
+}
 
 type Groups<'w, 's> = Query<
     'w,
@@ -620,9 +820,10 @@ type Groups<'w, 's> = Query<
     ),
 >;
 
-/// Choose the levels each group needs from where the cameras stand, and queue
-/// the ones not in yet.
+/// Choose the levels each group needs from where the cameras stand and what
+/// the zoomed ones look at, and queue the ones not in yet.
 fn select_live_levels(
+    mut commands: Commands,
     views: Views,
     mut groups: Groups,
     moved: Query<
@@ -637,25 +838,38 @@ fn select_live_levels(
     progress: Res<LiveLevelProgress>,
     forced: Res<ForcedLod>,
     lods: Query<AnyOf<(&LodGroup, &ModelLevels)>>,
+    nodes: Query<&GlobalTransform>,
+    measured: Res<LodView>,
     mut queue: ResMut<LevelQueue>,
 ) {
     let default_layers = RenderLayers::default();
-    let cameras: Vec<(Vec3, RenderLayers)> = views
+    let mut zoomed = Vec::new();
+    let cameras: Vec<View> = views
         .iter()
         .filter(|(camera, ..)| camera.is_active)
-        .map(|(_, transform, layers)| {
-            (transform.translation(), layers.cloned().unwrap_or_default())
+        .map(|(_, transform, projection, layers)| {
+            let zoom = ZoomedView::of(projection, transform, &measured, settings.unzoomed_fov);
+            if let Some(zoom) = &zoom {
+                zoomed.push((transform.rotation(), zoom.factor));
+            }
+            View {
+                at: transform.translation(),
+                layers: layers.cloned().unwrap_or_default(),
+                zoom,
+            }
         })
         .collect();
-    let positions: Vec<Vec3> = cameras.iter().map(|(at, _)| *at).collect();
+    let positions: Vec<Vec3> = cameras.iter().map(|view| view.at).collect();
     let camera_moved = positions.len() != queue.viewed.len()
         || positions
             .iter()
             .zip(&queue.viewed)
             .any(|(now, was)| now.distance_squared(*was) > 1e-4);
     let stopped = !camera_moved && queue.lead > 0.0;
+    let looked = zoomed != queue.zoomed;
     if !camera_moved
         && !stopped
+        && !looked
         && !forced.is_changed()
         && !queue.dirty
         && moved.is_empty()
@@ -687,6 +901,7 @@ fn select_live_levels(
         queue.lead = 0.0;
     }
     queue.viewed = positions;
+    queue.zoomed = zoomed;
     queue.viewed_at = Some(now);
     queue.dirty = false;
     let lead = queue.lead;
@@ -696,36 +911,59 @@ fn select_live_levels(
     let mut stand_in_models: Vec<(f32, String)> = Vec::new();
     let mut loading = 0;
     for (group, transform, switches, mut live, layers) in &mut groups {
+        if !models.settled().is_empty()
+            && live.levels.iter().any(|level| level.is_outdated(&models))
+        {
+            for level in &mut live.levels {
+                if level.is_outdated(&models) {
+                    despawn_parts(&mut commands, &level.parts);
+                    *level = LiveLevel::new(level.node, level.source.clone());
+                }
+            }
+        }
         let at = transform.translation();
         let layers = layers.unwrap_or(&default_layers);
-        let distances = || {
-            cameras
-                .iter()
-                .filter(|(_, seen)| seen.intersects(layers))
-                .map(|(camera, _)| camera.distance(at))
-        };
+        let views: Vec<&View> = cameras
+            .iter()
+            .filter(|view| view.layers.intersects(layers))
+            .collect();
         let ready = live.ready();
         let shown = lods
             .get(group)
             .ok()
             .and_then(|(lod, model)| forced.level_of(lod.or(model.map(|model| &model.group))?));
-        let wanted = bits(live.levels.iter().enumerate().map(|(index, level)| {
-            if forced.0.is_some() {
-                return shown == Some(index) && level.source != LevelSource::Absent;
+        let choice = if forced.0.is_some() {
+            let forced =
+                bits(live.levels.iter().enumerate().map(|(index, level)| {
+                    shown == Some(index) && level.source != LevelSource::Absent
+                }));
+            LevelChoice {
+                wanted: forced,
+                spanned: forced,
+                near: forced,
             }
-            level.source != LevelSource::Absent
-                && switches.ranges.get(index).is_some_and(|range| {
-                    distances()
-                        .any(|distance| wants(range, distance, ready & bit(index) != 0, lead))
-                })
-        }));
-        if live.wanted != wanted {
-            live.wanted = wanted;
+        } else {
+            choose(
+                &views,
+                &live.levels,
+                &switches.ranges,
+                ready,
+                at,
+                lead,
+                || extent(&live, transform, switches.size, &nodes, &models),
+            )
+        };
+        if live.choice != choice {
+            live.choice = choice;
         }
-        let nearest = distances().fold(f32::INFINITY, f32::min);
+        let wanted = choice.wanted;
+        let nearest = views
+            .iter()
+            .map(|view| view.at.distance(at))
+            .fold(f32::INFINITY, f32::min);
         let share = switches.size / nearest.max(1e-3);
         let missing = wanted & !ready;
-        if ready & !needed(wanted, ready, live.levels.len()) != 0 {
+        if ready & !needed(choice, ready, live.levels.len()) != 0 {
             queue.retiring.push(group);
         }
         if missing == 0 {
@@ -868,9 +1106,9 @@ fn place(world: &mut World, job: &Job, frame: u32) -> bool {
     };
     let ready = live.ready();
     let still_wanted = if job.stand_in {
-        ready == 0 && live.wanted != 0
+        ready == 0 && live.wanted() != 0
     } else {
-        live.wanted & bit(job.level) != 0
+        live.wanted() & bit(job.level) != 0
     };
     if level.is_ready() || !still_wanted {
         return false;
@@ -882,10 +1120,10 @@ fn place(world: &mut World, job: &Job, frame: u32) -> bool {
         return false;
     };
     if model.needs_instance && split_nodes_key(&path).1.is_none() {
-        return place_instance(world, job, node, path, scene_index, frame);
+        return place_instance(world, job, node, path, scene_index, model, frame);
     }
     let Some(range) = world.get::<LodSwitches>(job.group).and_then(|switches| {
-        drawn_ranges(&switches.ranges, live.wanted, ready | bit(job.level))
+        drawn_ranges(&switches.ranges, live.spanned(), ready | bit(job.level))
             .get(job.level)
             .cloned()
             .flatten()
@@ -901,6 +1139,7 @@ fn place(world: &mut World, job: &Job, frame: u32) -> bool {
     {
         level.parts = parts;
         level.placed_at = Some(frame);
+        level.placed_from = Some(model);
     }
     true
 }
@@ -919,26 +1158,80 @@ fn spawn_parts(
         .get::<GlobalTransform>(node)
         .copied()
         .unwrap_or_default();
-    model
-        .parts
-        .iter()
-        .map(|part| {
-            let mut spawned = world.spawn((
-                LodPart,
-                LodPartLevel(level),
-                Mesh3d(part.mesh.clone()),
-                MeshMaterial3d(part.material.clone()),
-                part.local,
-                placed.mul_transform(part.local),
-                range.clone(),
-                ChildOf(node),
-            ));
-            if let Some(name) = &part.material_name {
-                spawned.insert(GltfMaterialName(name.clone()));
+    let place = |local: Transform| {
+        (
+            LodPart,
+            LodPartLevel(level),
+            local,
+            placed.mul_transform(local),
+            range.clone(),
+            ChildOf(node),
+        )
+    };
+    let mut spawned = Vec::with_capacity(model.parts.len() + model.lamps.len());
+    for part in &model.parts {
+        let mut entity = world.spawn((
+            place(part.local),
+            Mesh3d(part.mesh.clone()),
+            MeshMaterial3d(part.material.clone()),
+        ));
+        if let Some(name) = &part.material_name {
+            entity.insert(GltfMaterialName(name.clone()));
+        }
+        spawned.push(entity.id());
+    }
+    // Lamps start with no shadows; `shade_lamps` gives them theirs.
+    for lamp in &model.lamps {
+        let mut entity = match lamp.light {
+            LampLight::Point(mut light) => {
+                let shadows = std::mem::take(&mut light.shadow_maps_enabled);
+                world.spawn((place(lamp.local), light, LodLamp { shadows }))
             }
-            spawned.id()
-        })
-        .collect()
+            LampLight::Spot(mut light) => {
+                let shadows = std::mem::take(&mut light.shadow_maps_enabled);
+                world.spawn((place(lamp.local), light, LodLamp { shadows }))
+            }
+        };
+        if let Some(name) = &lamp.name {
+            entity.insert(name.clone());
+        }
+        if let Some(extras) = &lamp.extras {
+            entity.insert(extras.clone());
+        }
+        spawned.push(entity.id());
+    }
+    spawned
+}
+
+/// Give the lamps of each level wanted without a zoom their shadows, and take
+/// them from those only a zoomed camera brought in.
+fn shade_lamps(
+    groups: Query<&LiveLevels, Changed<LiveLevels>>,
+    mut lamps: Query<(&LodLamp, AnyOf<(&mut PointLight, &mut SpotLight)>)>,
+) {
+    for live in &groups {
+        for (index, level) in live.levels.iter().enumerate() {
+            let near = live.choice.near & bit(index) != 0;
+            let mut lamps = lamps.iter_many_mut(&level.parts);
+            while let Some(found) = lamps.fetch_next() {
+                // A level's parts that draw are not lamps.
+                let Ok((lamp, (point, spot))) = found else {
+                    continue;
+                };
+                let shadows = lamp.shadows && near;
+                if let Some(mut point) = point
+                    && point.shadow_maps_enabled != shadows
+                {
+                    point.shadow_maps_enabled = shadows;
+                }
+                if let Some(mut spot) = spot
+                    && spot.shadow_maps_enabled != shadows
+                {
+                    spot.shadow_maps_enabled = shadows;
+                }
+            }
+        }
+    }
 }
 
 /// Place a level whose model moves as a spawned instance of the model, under
@@ -949,6 +1242,7 @@ fn place_instance(
     node: Entity,
     path: String,
     scene_index: usize,
+    model: Arc<FlatModel>,
     frame: u32,
 ) -> bool {
     let Some(server) = world.get_resource::<AssetServer>() else {
@@ -978,6 +1272,7 @@ fn place_instance(
     {
         level.parts = vec![part];
         level.placed_at = Some(frame);
+        level.placed_from = Some(model);
     }
     true
 }
@@ -995,7 +1290,7 @@ fn retire(world: &mut World, group: Entity, frame: u32) -> Retired {
         return Retired::Nothing;
     };
     let ready = live.ready();
-    let needed = needed(live.wanted, ready, live.levels.len());
+    let needed = needed(live.choice, ready, live.levels.len());
     let surplus: Vec<usize> = live
         .levels
         .iter()
@@ -1021,6 +1316,7 @@ fn retire(world: &mut World, group: Entity, frame: u32) -> Retired {
             let level = &mut live.levels[index];
             parts.append(&mut level.parts);
             level.placed_at = None;
+            level.placed_from = None;
         }
     }
     for part in parts {
@@ -1034,7 +1330,7 @@ fn retire(world: &mut World, group: Entity, frame: u32) -> Retired {
 fn recount(world: &mut World, loading: usize) {
     let mut groups = world.query::<(&LiveLevels, Has<LodSwitches>)>();
     let viewless = world
-        .get_resource::<crate::lod::LodView>()
+        .get_resource::<LodView>()
         .is_none_or(|view| view.half_fov_tan <= 0.0);
     let models = world.resource::<ModelParts>();
     let mut counts = LiveLevelProgress {
@@ -1047,7 +1343,7 @@ fn recount(world: &mut World, loading: usize) {
             viewless || measured || live.model_levels().all(|(_, path)| models.failed(path));
         // A wanted level whose model failed to load never comes in, so it is
         // not waited for.
-        let wanted = live.wanted & bits(live.levels.iter().map(|level| level.can_draw(models)));
+        let wanted = live.wanted() & bits(live.levels.iter().map(|level| level.can_draw(models)));
         counts.drawn += usize::from(settled && (wanted == 0 || live.ready() != 0));
         counts.refined += usize::from(settled && wanted & !live.ready() == 0);
     }

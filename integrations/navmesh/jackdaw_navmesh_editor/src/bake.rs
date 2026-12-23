@@ -2856,6 +2856,7 @@ mod tests {
                     material_name: None,
                     local: Transform::from_xyz(0.0, 1.5, 0.0),
                 }],
+                lamps: Vec::new(),
                 bounds: Aabb::from_min_max(Vec3::new(-1.5, 0.0, -1.5), Vec3::splat(1.5)),
                 needs_instance: false,
             },

@@ -10,7 +10,7 @@ use jackdaw_scene_types::model_import::{ModelLevels, add_model_import};
 use jackdaw_scene_types::model_parts::{ModelParts, add_model_parts, source_path};
 use jackdaw_scene_types::{GltfSource, LodGroup};
 
-use crate::live_levels::{LiveLevels, LiveLevelsPlugin, drawn_ranges};
+use crate::live_levels::{LiveLevels, LiveLevelsPlugin, LodLamp, drawn_ranges};
 
 /// Keeps every [`LodGroup`]'s levels showing at the distances their screen
 /// heights stand for.
@@ -248,7 +248,7 @@ type Meshes<'w, 's> = Query<
         Option<&'static Aabb>,
         Option<&'static mut VisibilityRange>,
     ),
-    With<Mesh3d>,
+    Or<(With<Mesh3d>, With<LodLamp>)>,
 >;
 
 fn place_lod_ranges(
@@ -357,7 +357,7 @@ fn place_lod_ranges(
             (Some(shown), _) => (0..ranges.len())
                 .map(|level| if level == shown { EVERYWHERE } else { NOWHERE })
                 .collect(),
-            (None, Some(live)) => drawn_ranges(&ranges, live.wanted(), live.ready())
+            (None, Some(live)) => drawn_ranges(&ranges, live.spanned(), live.ready())
                 .into_iter()
                 .zip(ranges)
                 .map(|(drawn, own)| drawn.unwrap_or(own))

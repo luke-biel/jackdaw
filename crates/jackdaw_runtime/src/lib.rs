@@ -111,7 +111,7 @@ pub mod play_overlay;
 #[cfg(feature = "render")]
 pub use live_levels::{
     AwaitingModelSettings, LiveLevelProgress, LiveLevelSettings, LiveLevels, LiveLevelsPlugin,
-    LodPart, LodPartLevel, ModelPlacement, drawn_ranges, is_level_of, is_lod_level,
+    LodLamp, LodPart, LodPartLevel, ModelPlacement, drawn_ranges, is_level_of, is_lod_level,
     model_placement,
 };
 #[cfg(feature = "render")]

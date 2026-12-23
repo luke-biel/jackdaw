@@ -77,6 +77,7 @@ pub(crate) fn plugin(app: &mut App) {
         budget: EDITING_BUDGET,
         opening_budget: OPENING_BUDGET,
         stand_ins: true,
+        unzoomed_fov: None,
     })
     .add_systems(
         Update,

@@ -11,8 +11,12 @@
 // The noise is read at the cell's centre too, so its blotches are made of whole
 // pixels. A second noise, from its own field, turns the cell's hue and scales
 // its saturation.
+//
+// With `vertex_light` set, the vertex colour is light in lux falling on the
+// surface: it leaves the base colour alone and is reflected beside the scene's.
 
 import bevy_render::bindless::{bindless_samplers_filtering, bindless_textures_2d};
+import bevy_render::maths::PI;
 import bevy_pbr::render::{
     forward_io::{VertexOutput, FragmentOutput},
     pbr_fragment::pbr_input_from_standard_material,
@@ -20,6 +24,7 @@ import bevy_pbr::render::{
     pbr_bindings,
     pbr_types,
     mesh_bindings::mesh,
+    mesh_view_bindings::view,
 };
 
 const MAX_NOISE_OCTAVES: u32 = 6u;
@@ -43,6 +48,7 @@ struct PixelSurfaceUniform {
     hue_scale: f32,
     hue_octaves: u32,
     sample: u32,
+    vertex_light: u32,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> pixel: PixelSurfaceUniform;
@@ -294,6 +300,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     }
 
     var moved = in;
+    var baked = vec3<f32>(0.0);
+    @if(VERTEX_COLORS) {
+        if pixel.vertex_light != 0u {
+            baked = in.color.rgb;
+            moved.color = vec4<f32>(1.0);
+        }
+    }
     var du = vec2<f32>(0.0);
     var dv = vec2<f32>(0.0);
     @if(VERTEX_UVS_A) {
@@ -320,7 +333,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
             let factor = pbr_bindings::material.base_color;
             var colour = factor;
             @if(VERTEX_COLORS) {
-                colour *= in.color;
+                colour *= moved.color;
             }
             pbr_input.material.base_color = colour * average_base_colour(
                 in,
@@ -361,6 +374,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 
     var out: FragmentOutput;
     out.color = pbr_functions::apply_pbr_lighting(pbr_input);
+    // Baked light has no direction left to glint by, so a metal reflects it as
+    // evenly as any other surface.
+    let reflected = pbr_input.material.base_color.rgb * baked * (view.exposure / PI);
+    out.color = vec4<f32>(out.color.rgb + reflected, out.color.a);
     out.color = pbr_functions::main_pass_post_lighting_processing(pbr_input, out.color);
     return out;
 }

@@ -18,6 +18,9 @@
 //! and turns the cell's hue and scales its saturation by it, so patches drift
 //! warmer and cooler. [`PixelHue::shift_at`] and [`PixelHue::saturation_at`]
 //! are what the shader computes.
+//!
+//! [`PixelSurface::vertex_light`] reads the mesh's vertex colours as light
+//! baked into it instead of a tint.
 
 use bevy::asset::embedded_asset;
 use bevy::pbr::{ExtendedMaterial, MaterialExtension};
@@ -165,6 +168,10 @@ pub struct PixelSurface {
     pub sample: PixelSample,
     pub noise: PixelNoise,
     pub hue: PixelHue,
+    /// Whether the mesh's vertex colours are light falling on it, in lux, that
+    /// the surface reflects on top of the scene's own, rather than a tint of
+    /// its colour. A mesh with no vertex colours is not changed.
+    pub vertex_light: bool,
 }
 
 impl Default for PixelSurface {
@@ -174,6 +181,7 @@ impl Default for PixelSurface {
             sample: PixelSample::default(),
             noise: PixelNoise::default(),
             hue: PixelHue::default(),
+            vertex_light: false,
         }
     }
 }
@@ -194,6 +202,8 @@ pub struct PixelSurfaceUniform {
     pub hue_octaves: u32,
     /// [`PixelSample::index`].
     pub sample: u32,
+    /// 1 where the vertex colours are light, 0 where they tint.
+    pub vertex_light: u32,
 }
 
 impl PixelSurface {
@@ -212,6 +222,7 @@ impl PixelSurface {
             hue_scale: self.hue.scale.max(0.001),
             hue_octaves: self.hue.octaves.clamp(1, MAX_NOISE_OCTAVES),
             sample: self.sample.index(),
+            vertex_light: u32::from(self.vertex_light),
         }
     }
 }
@@ -283,6 +294,7 @@ mod tests {
             "hue_scale: f32",
             "hue_octaves: u32",
             "sample: u32",
+            "vertex_light: u32",
         ] {
             let found = body[at..].find(field).unwrap_or_else(|| {
                 panic!("the shader declares `{field}` after the field above it")
@@ -360,6 +372,7 @@ mod tests {
                 octaves: 0,
                 ..default()
             },
+            vertex_light: false,
         };
         let uniform = surface.uniform();
         assert_eq!(uniform.pixel_size, 0.0);

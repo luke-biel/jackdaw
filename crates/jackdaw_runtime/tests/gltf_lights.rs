@@ -6,6 +6,7 @@ use bevy::asset::AssetApp;
 use bevy::prelude::*;
 use bevy::world_serialization::WorldAssetRoot;
 use jackdaw_runtime::JackdawPlugin;
+use jackdaw_scene_types::model_parts::{LampLight, ModelParts};
 
 /// A glTF holding a spot light that reaches 10 m, and two point lights, the second with its
 /// shadows turned off.
@@ -23,13 +24,13 @@ const LIGHTS_GLTF: &str = r#"{
   "scenes": [{"nodes": [0, 1, 2]}],
   "nodes": [
     {"name": "Spot", "extensions": {"KHR_lights_punctual": {"light": 0}}},
-    {"name": "Shadowed", "extensions": {"KHR_lights_punctual": {"light": 1}}},
+    {"name": "Shadowed", "translation": [0, 3, 0], "extensions": {"KHR_lights_punctual": {"light": 1}}},
     {"name": "Fill", "extensions": {"KHR_lights_punctual": {"light": 2}}}
   ]
 }"#;
 
-/// The lights of [`LIGHTS_GLTF`] once loaded: the spot, and each point light by name.
-fn load_lights() -> (SpotLight, Vec<(String, PointLight)>) {
+/// An app over a project holding [`LIGHTS_GLTF`] as `lamp.gltf`.
+fn lamp_project() -> (tempfile::TempDir, App) {
     let project = tempfile::tempdir().expect("tempdir");
     std::fs::write(project.path().join("lamp.gltf"), LIGHTS_GLTF).expect("gltf");
     let mut app = App::new();
@@ -45,7 +46,12 @@ fn load_lights() -> (SpotLight, Vec<(String, PointLight)>) {
     app.add_plugins(bevy::gltf::GltfPlugin::default());
     app.finish();
     app.cleanup();
+    (project, app)
+}
 
+/// The lights of [`LIGHTS_GLTF`] once loaded: the spot, and each point light by name.
+fn load_lights() -> (SpotLight, Vec<(String, PointLight)>) {
+    let (_project, mut app) = lamp_project();
     let scene = app
         .world()
         .resource::<AssetServer>()
@@ -100,4 +106,38 @@ fn a_light_from_a_gltf_file_casts_shadows_unless_turned_off() {
     };
     assert!(shadows("Shadowed"), "a light casts shadows by default");
     assert!(!shadows("Fill"), "`shadows: 0` turns them off");
+}
+
+#[test]
+fn a_flattened_model_keeps_its_lights_where_they_hang() {
+    let (_project, mut app) = lamp_project();
+    app.world_mut()
+        .resource_mut::<ModelParts>()
+        .request("lamp.gltf");
+    let model = (0..500)
+        .find_map(|_| {
+            app.update();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            app.world()
+                .resource::<ModelParts>()
+                .get("lamp.gltf")
+                .cloned()
+        })
+        .expect("the model flattens");
+
+    let lamp = |name: &str| {
+        model
+            .lamps
+            .iter()
+            .find(|lamp| lamp.name.as_ref().is_some_and(|n| n.as_str() == name))
+            .unwrap_or_else(|| panic!("no lamp {name}"))
+    };
+    assert_eq!(model.lamps.len(), 3);
+    assert_eq!(lamp("Shadowed").local.translation, Vec3::Y * 3.0);
+    assert!(
+        matches!(lamp("Shadowed").light, LampLight::Point(light) if light.shadow_maps_enabled),
+        "the loader's own fixes reach it"
+    );
+    let extras = lamp("Fill").extras.as_ref().expect("its custom properties");
+    assert!(extras.value.contains("shadows"));
 }

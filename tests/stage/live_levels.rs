@@ -59,6 +59,7 @@ fn tree_model() -> FlatModel {
             material_name: None,
             local: Transform::IDENTITY,
         }],
+        lamps: Vec::new(),
         bounds: Aabb::from_min_max(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0)),
         needs_instance: false,
     }

@@ -253,6 +253,7 @@ fn the_lod_colour_view_tints_parts_without_touching_the_document() {
                     material_name: None,
                     local: Transform::IDENTITY,
                 }],
+                lamps: Vec::new(),
                 bounds: bevy::camera::primitives::Aabb::from_min_max(Vec3::ZERO, Vec3::ONE),
                 needs_instance: false,
             },

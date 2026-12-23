@@ -14,7 +14,7 @@ use jackdaw_runtime::{
     JackdawCatalogPath, JackdawPlugin, JackdawScene, JackdawSceneRoot, LiveLevelProgress,
     LiveLevelSettings, LodPart, LodPlugin, level_shows,
 };
-use jackdaw_scene_types::model_parts::{FlatModel, ModelPart, ModelParts};
+use jackdaw_scene_types::model_parts::{FlatModel, LampLight, ModelLamp, ModelPart, ModelParts};
 use jackdaw_scene_types::{GltfSource, LodGroup, LodLevel};
 
 fn app() -> App {
@@ -186,6 +186,7 @@ fn a_group_with_no_size_is_measured_from_its_first_levels_model_before_anything_
         "models/tree.gltf",
         FlatModel {
             parts: Vec::new(),
+            lamps: Vec::new(),
             bounds: Aabb::from_min_max(Vec3::new(-1.0, 0.0, -0.5), Vec3::new(1.0, 1.0, 0.5)),
             needs_instance: false,
         },
@@ -330,6 +331,7 @@ fn flat_model(count: usize, needs_instance: bool) -> FlatModel {
                 local: Transform::from_xyz(0.0, index as f32, 0.0),
             })
             .collect(),
+        lamps: Vec::new(),
         bounds: Aabb::from_min_max(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0)),
         needs_instance,
     }
@@ -345,6 +347,7 @@ fn live_app(budget: Duration) -> App {
         budget,
         opening_budget: budget,
         stand_ins: true,
+        unzoomed_fov: None,
     });
     let mut models = ModelParts::default();
     for path in TREE_LEVELS {
@@ -746,4 +749,115 @@ fn settle_models(app: &mut App) {
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     app.update();
+}
+
+/// The tree's first level with a lamp hung in it, whose file has it cast shadows.
+fn lit_tree() -> FlatModel {
+    FlatModel {
+        lamps: vec![ModelLamp {
+            light: LampLight::Point(PointLight {
+                shadow_maps_enabled: true,
+                ..default()
+            }),
+            name: Some(Name::new("Lantern")),
+            extras: None,
+            local: Transform::from_xyz(0.0, 1.5, 0.0),
+        }],
+        ..flat_model(1, false)
+    }
+}
+
+/// Where each lamp stands along z, and whether it casts shadows.
+fn lamps(app: &mut App) -> Vec<(f32, bool)> {
+    let mut lamps = app
+        .world_mut()
+        .query_filtered::<(&GlobalTransform, &PointLight, &VisibilityRange), With<LodPart>>();
+    let mut lamps: Vec<(f32, bool)> = lamps
+        .iter(app.world())
+        .map(|(at, light, _)| (at.translation().z, light.shadow_maps_enabled))
+        .collect();
+    lamps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    lamps
+}
+
+#[test]
+fn a_level_brings_the_lamps_of_its_model_and_takes_them_with_it() {
+    let mut app = live_app(Duration::from_secs(1));
+    app.world_mut()
+        .resource_mut::<ModelParts>()
+        .insert(TREE_LEVELS[0], lit_tree());
+    live_group(&mut app, group(2.0), Vec3::ZERO);
+    let camera = camera_at(&mut app, 2.0);
+    settle(&mut app, 8);
+    assert_eq!(lamps(&mut app), [(0.0, true)]);
+
+    move_camera(&mut app, camera, 12.0);
+    settle(&mut app, 8);
+    assert!(lamps(&mut app).is_empty(), "the level left with its lamp");
+}
+
+#[test]
+fn a_zoomed_camera_brings_detail_only_where_it_looks_and_keeps_what_stands_near() {
+    let mut app = live_app(Duration::from_secs(1));
+    app.world_mut()
+        .resource_mut::<LiveLevelSettings>()
+        .unzoomed_fov = Some(60f32.to_radians());
+    app.world_mut()
+        .resource_mut::<ModelParts>()
+        .insert(TREE_LEVELS[0], lit_tree());
+    // The camera stands at the origin and looks down -z.
+    let (_, near_behind) = live_group(&mut app, group(2.0), Vec3::Z * 2.0);
+    let (_, ahead) = live_group(&mut app, group(2.0), Vec3::Z * -20.0);
+    let (_, far_behind) = live_group(&mut app, group(2.0), Vec3::Z * 20.0);
+    let camera = camera_at(&mut app, 0.0);
+    settle(&mut app, 8);
+    let coarse = live_parts(&mut app, &far_behind);
+    assert_eq!(live_parts(&mut app, &near_behind), [1 + 1, 0, 0]);
+    assert_eq!(live_parts(&mut app, &ahead)[0], 0);
+
+    let zoom = |app: &mut App, degrees: f32, turned: Quat| {
+        app.world_mut().entity_mut(camera).insert((
+            Projection::Perspective(PerspectiveProjection {
+                fov: degrees.to_radians(),
+                ..default()
+            }),
+            Transform::from_rotation(turned),
+        ));
+        settle(app, 8);
+    };
+    zoom(&mut app, 3.0, Quat::IDENTITY);
+    assert_eq!(live_parts(&mut app, &ahead)[0], 2, "it is looked at");
+    assert_eq!(live_parts(&mut app, &near_behind), [2, 0, 0]);
+    assert_eq!(live_parts(&mut app, &far_behind), coarse);
+    assert!(
+        something_draws_at(&mut app, 20.0),
+        "a level stands in for the detail out of view"
+    );
+    assert_eq!(
+        lamps(&mut app),
+        [(-20.0, false), (2.0, true)],
+        "only the lamp near the camera casts shadows"
+    );
+
+    zoom(&mut app, 3.0, Quat::from_rotation_y(std::f32::consts::PI));
+    assert_eq!(live_parts(&mut app, &far_behind)[0], 2, "now looked at");
+    assert_eq!(live_parts(&mut app, &ahead)[0], 0);
+
+    zoom(&mut app, 60.0, Quat::IDENTITY);
+    assert_eq!(live_parts(&mut app, &far_behind), coarse);
+}
+
+#[test]
+fn a_model_whose_file_changed_is_placed_again() {
+    let mut app = live_app(Duration::from_secs(1));
+    let (_, levels) = live_group(&mut app, group(2.0), Vec3::ZERO);
+    camera_at(&mut app, 5.0);
+    settle(&mut app, 8);
+    assert_eq!(live_parts(&mut app, &levels), [0, 1, 0]);
+
+    app.world_mut()
+        .resource_mut::<ModelParts>()
+        .insert(TREE_LEVELS[1], flat_model(3, false));
+    settle(&mut app, 8);
+    assert_eq!(live_parts(&mut app, &levels), [0, 3, 0]);
 }

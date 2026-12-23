@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use bevy::asset::LoadState;
 use bevy::camera::primitives::{Aabb, MeshAabb};
-use bevy::gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode};
+use bevy::gltf::{Gltf, GltfExtras, GltfMaterial, GltfMesh, GltfNode};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::world_serialization::WorldAsset;
 
 /// One drawable part of a model.
 #[derive(Clone, Debug)]
@@ -25,10 +26,33 @@ pub struct ModelPart {
     pub local: Transform,
 }
 
-/// A glTF flattened into the parts it draws.
+/// The light a [`ModelLamp`] shines.
+#[derive(Clone, Copy, Debug)]
+pub enum LampLight {
+    Point(PointLight),
+    Spot(SpotLight),
+}
+
+/// One point or spot light of a model.
+#[derive(Clone, Debug)]
+pub struct ModelLamp {
+    pub light: LampLight,
+    /// The name of the light in the file.
+    pub name: Option<Name>,
+    /// The light's custom properties in the file, as JSON.
+    pub extras: Option<GltfExtras>,
+    /// Where the lamp sat inside the glTF, as [`ModelPart::local`].
+    pub local: Transform,
+}
+
+/// A glTF flattened into the parts it draws and the lamps that light them.
 #[derive(Clone, Debug)]
 pub struct FlatModel {
     pub parts: Vec<ModelPart>,
+    /// The model's point and spot lights. [`flatten_gltf`] leaves these empty,
+    /// as a [`Gltf`]'s nodes do not name their lights: [`ModelParts`] fills
+    /// them in from the model's scene.
+    pub lamps: Vec<ModelLamp>,
     /// Bounds of every part together, in the model's own space.
     pub bounds: Aabb,
     /// Whether the model moves or holds more than one scene: skins,
@@ -142,9 +166,42 @@ pub fn flatten_gltf_nodes(
     }
     Some(FlatModel {
         parts,
+        lamps: Vec::new(),
         bounds: Aabb::from_min_max(min, max),
         needs_instance,
     })
+}
+
+/// The point and spot lights of a model's `scene`, kept to those under the
+/// nodes named in `only`, as [`flatten_gltf_nodes`] keeps parts.
+fn scene_lamps(scene: &World, only: Option<&[String]>) -> Vec<ModelLamp> {
+    scene
+        .iter_entities()
+        .filter_map(|entity| {
+            let light = entity
+                .get::<PointLight>()
+                .map(|point| LampLight::Point(*point))
+                .or_else(|| entity.get::<SpotLight>().map(|spot| LampLight::Spot(*spot)))?;
+            let mut local = Transform::IDENTITY;
+            let mut kept = only.is_none();
+            let mut above = Some(entity);
+            while let Some(node) = above {
+                local = node.get::<Transform>().copied().unwrap_or_default() * local;
+                kept |= node.get::<Name>().is_some_and(|name| {
+                    only.is_some_and(|only| only.iter().any(|kept| kept == name.as_str()))
+                });
+                above = node
+                    .get::<ChildOf>()
+                    .and_then(|child| scene.get_entity(child.parent()).ok());
+            }
+            kept.then(|| ModelLamp {
+                light,
+                name: entity.get::<Name>().cloned(),
+                extras: entity.get::<GltfExtras>().cloned(),
+                local,
+            })
+        })
+        .collect()
 }
 
 /// `model` drawing its generated level `level`: each part's mesh swapped for
@@ -226,6 +283,45 @@ impl Plugin for ModelPartsPlugin {
         app.init_resource::<ModelParts>()
             .add_systems(PreUpdate, resolve_model_parts);
     }
+
+    fn finish(&self, app: &mut App) {
+        if app
+            .world()
+            .contains_resource::<Messages<AssetEvent<Gltf>>>()
+        {
+            app.add_systems(
+                PreUpdate,
+                flatten_reloaded_models.before(resolve_model_parts),
+            );
+        }
+    }
+}
+
+/// Flatten a model again when Bevy reloads its file. The old parts stay until
+/// the new ones are in.
+fn flatten_reloaded_models(
+    mut events: MessageReader<AssetEvent<Gltf>>,
+    server: Res<AssetServer>,
+    gltfs: Res<Assets<Gltf>>,
+    mut parts: ResMut<ModelParts>,
+) {
+    for event in events.read() {
+        let AssetEvent::Modified { id } = event else {
+            continue;
+        };
+        let Some(path) = server.get_path(*id) else {
+            continue;
+        };
+        let path = path.without_label().to_string();
+        if parts
+            .entries
+            .keys()
+            .any(|key| split_nodes_key(key).0 == path)
+            && let Some(handle) = server.get_id_handle(*id).filter(|_| gltfs.contains(*id))
+        {
+            parts.reload(&path, &handle);
+        }
+    }
 }
 
 /// Add [`ModelPartsPlugin`] unless something else already has.
@@ -249,6 +345,9 @@ enum ModelEntry {
 pub struct ModelParts {
     entries: HashMap<String, ModelEntry>,
     loading: Vec<String>,
+    /// Models flattened before whose file changed, by path, still given out as
+    /// they were.
+    reloading: HashMap<String, Handle<Gltf>>,
     /// Paths that finished, loaded or failed, on the last resolve.
     settled: Vec<String>,
 }
@@ -305,6 +404,25 @@ impl ModelParts {
         &self.settled
     }
 
+    /// Flatten every entry of the model at `path` again, from `handle`.
+    fn reload(&mut self, path: &str, handle: &Handle<Gltf>) {
+        let again: Vec<String> = self
+            .entries
+            .iter()
+            .filter(|(key, entry)| {
+                split_nodes_key(key).0 == path
+                    && matches!(entry, ModelEntry::Ready(_) | ModelEntry::Failed)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in again {
+            self.reloading.insert(key.clone(), handle.clone());
+            if !self.loading.contains(&key) {
+                self.loading.push(key);
+            }
+        }
+    }
+
     /// Put a flattened model in place under `path`, as a loaded one would be.
     pub fn insert(&mut self, path: &str, model: FlatModel) {
         self.loading.retain(|loading| loading != path);
@@ -321,6 +439,7 @@ fn resolve_model_parts(
     nodes: Option<Res<Assets<GltfNode>>>,
     meshes: Option<Res<Assets<GltfMesh>>>,
     mesh_assets: Option<Res<Assets<Mesh>>>,
+    scenes: Option<Res<Assets<WorldAsset>>>,
     imports: Option<Res<crate::model_import::ModelLodIndex>>,
 ) {
     let (Some(server), Some(gltfs), Some(nodes), Some(meshes), Some(mesh_assets)) =
@@ -339,6 +458,7 @@ fn resolve_model_parts(
     let loading = std::mem::take(&mut parts.loading);
     for path in loading {
         let handle = match parts.entries.get(&path) {
+            _ if parts.reloading.contains_key(&path) => parts.reloading[&path].clone(),
             Some(ModelEntry::Loading(handle)) => handle.clone(),
             Some(ModelEntry::Wanted) => {
                 let handle: Handle<Gltf> = crate::render_assets::load_model(
@@ -356,6 +476,7 @@ fn resolve_model_parts(
         };
         if matches!(server.load_state(handle.id()), LoadState::Failed(_)) {
             warn!("{path} failed to load; nothing is drawn from it");
+            parts.reloading.remove(&path);
             parts.entries.insert(path.clone(), ModelEntry::Failed);
             parts.settled.push(path);
             continue;
@@ -364,14 +485,18 @@ fn resolve_model_parts(
         let model = gltfs
             .get(&handle)
             .and_then(|gltf| {
-                flatten_gltf_nodes(
+                let mut model = flatten_gltf_nodes(
                     gltf,
                     &nodes,
                     &meshes,
                     &mesh_assets,
                     &server,
                     only.as_deref(),
-                )
+                )?;
+                if let (Some(scenes), Some(scene)) = (&scenes, gltf.scenes.first()) {
+                    model.lamps = scene_lamps(&scenes.get(scene)?.world, only.as_deref());
+                }
+                Some(model)
             })
             .map(|model| match split_generated_key(&path) {
                 Some((_, level)) => generated_parts(model, level, &server),
@@ -379,6 +504,7 @@ fn resolve_model_parts(
             });
         match model {
             Some(model) => {
+                parts.reloading.remove(&path);
                 parts
                     .entries
                     .insert(path.clone(), ModelEntry::Ready(Arc::new(model)));
