@@ -117,11 +117,11 @@ jackdaw_data_path = { version = "0.20.2", path = "crates/jackdaw_data_path" }
 jackdaw_tilemap = { version = "0.20.2", path = "crates/jackdaw_tilemap" }
 jackdaw_tileset = { version = "0.20.2", path = "crates/jackdaw_tileset" }
 glam = { version = "0.33", features = ["serde"] }
-meshopt = "0.6"
+meshopt = "0.7"
 noise = "0.9"
 rand = "0.10"
 serde = "1"
-lucide-icons = "0.563"
+lucide-icons = "1.96"
 serde_json = "1"
 jackdaw_multiplayer = { version = "0.20.2", path = "crates/jackdaw_multiplayer" }
 jackdaw_multiplayer_editor = { version = "0.20.2", path = "crates/jackdaw_multiplayer_editor" }
@@ -142,10 +142,10 @@ jackdaw_sdk = { version = "0.20.2", path = "crates/jackdaw_sdk" }
 jackdaw_rustc_wrapper = { version = "0.20.2", path = "crates/jackdaw_rustc_wrapper" }
 jackdaw_cli_internal = { version = "0.20.2", path = "crates/jackdaw_cli" }
 jackdaw_env = { version = "0.20.2", path = "crates/jackdaw_env" }
-rfd = "0.15"
-base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+rfd = "0.18"
+base64 = { version = "0.23", default-features = false, features = ["alloc"] }
 anyhow = { version = "1", default-features = false }
-dirs = "6"
+dirs = "7"
 regex = "1"
 pathdiff = "0.2"
 path-slash = "0.2.1"
@@ -233,7 +233,7 @@ dunce = "1.0.5"
 toml = "1"
 winit.workspace = true
 image.workspace = true
-libloading = "0.8"
+libloading = "0.9"
 serde_json.workspace = true
 tempfile = "3"
 path-slash.workspace = true

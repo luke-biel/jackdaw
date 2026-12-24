@@ -14,7 +14,7 @@ bevy.workspace = true
 # editor-only registration helpers that `jackdaw_api` deliberately
 # keeps out of the public surface for third-party extensions.
 jackdaw_api_internal.workspace = true
-libloading = "0.8"
+libloading = "0.9"
 dirs.workspace = true
 jackdaw_env.workspace = true
 jackdaw_package.workspace = true

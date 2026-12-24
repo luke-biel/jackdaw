@@ -211,7 +211,7 @@ fn walk(
     for item in items {
         match item {
             Item::Impl(imp) => {
-                let Some((_, path, _)) = &imp.trait_ else {
+                let Some((path, _)) = &imp.trait_ else {
                     continue;
                 };
                 if path.segments.last().is_none_or(|s| s.ident != trait_name) {

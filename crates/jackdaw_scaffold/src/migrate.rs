@@ -428,7 +428,7 @@ fn collect_plugin_impls<'a>(
                 let is_plugin_trait = imp
                     .trait_
                     .as_ref()
-                    .and_then(|(_, path, _)| path.segments.last())
+                    .and_then(|(path, _)| path.segments.last())
                     .is_some_and(|segment| segment.ident == "Plugin");
                 let is_target = matches!(&*imp.self_ty, syn::Type::Path(ty)
                     if ty.path.segments.last().is_some_and(|segment| segment.ident == plugin));
@@ -1239,7 +1239,7 @@ fn item_vis_info(item: &syn::Item) -> (Option<String>, Option<LineColumn>, bool)
         syn::Item::Impl(i) => (
             i.trait_
                 .as_ref()
-                .and_then(|(_, p, _)| p.segments.last())
+                .and_then(|(p, _)| p.segments.last())
                 .map(|s| format!("impl {}", s.ident)),
             None,
             false,

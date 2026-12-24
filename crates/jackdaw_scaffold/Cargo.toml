@@ -26,7 +26,7 @@ include_dir = "0.7"
 # `GamePlugin` library (`src/migrate.rs`). `span-locations` gives byte spans
 # so moved item definitions are sliced verbatim (comments preserved); the
 # rewritten files are formatted by `rustfmt`.
-syn = { version = "2", features = ["full"] }
+syn = { version = "3", features = ["full"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [lints]

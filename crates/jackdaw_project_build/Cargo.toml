@@ -25,7 +25,7 @@ dunce = "1.0.5"
 # Plugin detection parses the project's sources. Scanning them as text
 # cannot be made correct: comments, string literals, and nested modules
 # all defeat it, and a wrong answer here is pasted into generated code.
-syn = { version = "2", features = ["full", "parsing"] }
+syn = { version = "3", features = ["full", "parsing"] }
 proc-macro2 = "1"
 toml = "1"
 # Sets `[modules]` in an existing jackdaw.toml without disturbing the rest.
