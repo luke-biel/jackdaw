@@ -1587,6 +1587,7 @@ fn spawn_material_picker(commands: &mut Commands, parent: Entity, refs: &Texture
             MaterialTile {
                 name: name.clone(),
                 thumbnail: material_thumbnail(&refs.materials, &entry.handle),
+                tint: None,
                 saved: entry.saved,
                 selected: false,
                 italic_font: refs.italic_font.0.clone(),
@@ -1657,7 +1658,9 @@ fn spawn_slot_editor(
     let image = refs.preview.preview_image.clone();
     let previewed = handle.clone();
     commands.queue(move |world: &mut World| {
-        world.resource_mut::<MaterialPreviewState>().active_material = Some(previewed);
+        world.resource_mut::<MaterialPreviewState>().active_material = Some(
+            jackdaw_editor_core::worn_material::WornMaterial::Standard(previewed),
+        );
     });
 
     let preview = spawn_section(

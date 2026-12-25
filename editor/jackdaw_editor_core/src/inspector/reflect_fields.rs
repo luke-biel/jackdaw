@@ -3036,10 +3036,20 @@ pub(crate) fn refresh_inspector_fields(
     let this_run = world.read_change_tick();
     let prev_run = last_run.replace(this_run);
 
-    let Some(primary) = world.resource::<Selection>().primary() else {
-        return;
-    };
+    let selected = world.resource::<Selection>().primary();
+    let form = crate::material_files::form_edit(world).filter(|form| Some(*form) != selected);
+    for source in selected.into_iter().chain(form) {
+        refresh_fields_of(world, source, prev_run, this_run);
+    }
+}
 
+/// Bring the rows editing `primary` in line with the values behind them.
+fn refresh_fields_of(
+    world: &mut World,
+    primary: Entity,
+    prev_run: Option<bevy::ecs::change_detection::Tick>,
+    this_run: bevy::ecs::change_detection::Tick,
+) {
     // Proper change detection: field values are read from the inspected
     // entity's components, so only do the reflect + value sync when one of those
     // components actually changed since this system last ran. Skips the

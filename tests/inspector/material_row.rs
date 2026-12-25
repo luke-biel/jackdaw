@@ -223,7 +223,7 @@ fn the_cards_under_the_row_edit_the_asset_the_row_names() {
         .expect("the cards are editing a material");
 
     assert_eq!(
-        edited.id().untyped(),
+        edited.untyped().id(),
         named.id(),
         "the cards below the row follow the pick onto the asset it chose",
     );
@@ -275,7 +275,7 @@ fn material_the_cards_edit(app: &App) -> Option<bevy::asset::UntypedAssetId> {
         .resource::<jackdaw::material_preview::MaterialPreviewState>()
         .active_material
         .as_ref()
-        .map(|handle| handle.id().untyped())
+        .map(|material| material.untyped().id())
 }
 
 /// The material the entity is wearing.

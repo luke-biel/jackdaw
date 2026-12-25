@@ -109,8 +109,7 @@ pub(crate) fn plugin(app: &mut App) {
                 .run_if(in_state(crate::AppState::Editor)),
         )
         .add_observer(on_palettes_changed)
-        .add_observer(on_palette_section_added)
-        .add_observer(on_preset_row_added);
+        .add_observer(on_palette_section_added);
 }
 
 fn palette_file(world: &World) -> Option<PathBuf> {
@@ -537,26 +536,10 @@ fn apply_palette(world: &mut World, target: Option<&str>) -> Result<Outcome, Str
 
 // -- Material browser rows ----------------------------------------------------
 
-/// The material browser's row of presets, each making a material from one.
-#[derive(Component)]
-pub struct MaterialPresetRow;
-
 /// The material browser's palette section: the palettes to switch between and
 /// what the active one binds.
 #[derive(Component)]
 pub struct MaterialPaletteSection;
-
-fn on_preset_row_added(event: On<Add<MaterialPresetRow>>, mut commands: Commands) {
-    let row = event.entity;
-    for preset in &crate::material_params::PRESETS {
-        commands.spawn((
-            button(ButtonProps::new(preset.name).with_variant(ButtonVariant::Ghost)),
-            ButtonOperatorCall::new(crate::material_browser::MaterialCreateOp::ID)
-                .with_param("preset", preset.name),
-            ChildOf(row),
-        ));
-    }
-}
 
 fn on_palette_section_added(event: On<Add<MaterialPaletteSection>>, mut commands: Commands) {
     let section = event.entity;

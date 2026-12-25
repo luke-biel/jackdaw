@@ -226,6 +226,7 @@ impl JackdawExtension for JackdawCoreExtension {
         crate::lod_bar::add_to_extension(ctx);
         crate::texture_import::add_to_extension(ctx);
         crate::image_sampling::add_to_extension(ctx);
+        crate::pixel_size::add_to_extension(ctx);
         crate::world_units::add_to_extension(ctx);
         crate::project_window::add_to_extension(ctx);
         crate::material_browser::add_to_extension(ctx);

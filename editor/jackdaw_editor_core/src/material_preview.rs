@@ -7,6 +7,7 @@ use bevy::{
 };
 
 use crate::default_style;
+use crate::worn_material::WornMaterial;
 
 pub(super) struct MaterialPreviewPlugin;
 
@@ -77,7 +78,8 @@ pub struct PreviewCamera;
 
 #[derive(Resource)]
 pub struct MaterialPreviewState {
-    pub active_material: Option<Handle<StandardMaterial>>,
+    /// The material previewed, of any kind a mesh can wear.
+    pub active_material: Option<WornMaterial>,
     pub orbit_yaw: f32,
     pub orbit_pitch: f32,
     pub zoom_distance: f32,
@@ -95,6 +97,23 @@ impl Default for MaterialPreviewState {
             preview_image: Handle::default(),
             preview_shape: PreviewShape::default(),
         }
+    }
+}
+
+impl MaterialPreviewState {
+    /// Preview a material, seen from where every preview starts.
+    pub fn show(&mut self, material: WornMaterial) {
+        let start = Self::default();
+        self.active_material = Some(material);
+        self.orbit_yaw = start.orbit_yaw;
+        self.orbit_pitch = start.orbit_pitch;
+        self.zoom_distance = start.zoom_distance;
+    }
+
+    /// The previewed material, when it is a standard one: what the surfaces
+    /// that only edit those read.
+    pub fn standard(&self) -> Option<&Handle<StandardMaterial>> {
+        self.active_material.as_ref()?.standard()
     }
 }
 
@@ -215,17 +234,23 @@ fn update_preview_camera_transform(
 
 fn update_active_preview_material(
     preview_state: Res<MaterialPreviewState>,
-    mut sphere_q: Query<&mut MeshMaterial3d<StandardMaterial>, With<PreviewSphere>>,
+    sphere_q: Query<Entity, With<PreviewSphere>>,
     mut camera_q: Query<&mut Camera, With<PreviewCamera>>,
+    mut worn: Local<Option<WornMaterial>>,
+    mut commands: Commands,
 ) {
     if !preview_state.is_changed() {
         return;
     }
 
     match &preview_state.active_material {
-        Some(handle) if *handle != Handle::default() => {
-            if let Ok(mut sphere_mat) = sphere_q.single_mut() {
-                sphere_mat.0 = handle.clone();
+        Some(material) if !material.is_default() => {
+            if let Ok(sphere) = sphere_q.single()
+                && worn.as_ref() != Some(material)
+            {
+                *worn = Some(material.clone());
+                let material = material.clone();
+                commands.queue(move |world: &mut World| material.wear(world, sphere));
             }
             if let Ok(mut cam) = camera_q.single_mut() {
                 cam.is_active = true;

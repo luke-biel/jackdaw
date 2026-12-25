@@ -102,7 +102,9 @@ fn save_material(app: &mut App, name: &'static str, handle: &Handle<StandardMate
         .add(name.to_string(), handle.clone());
     app.world_mut()
         .insert_resource(jackdaw::material_preview::MaterialPreviewState {
-            active_material: Some(handle.clone()),
+            active_material: Some(jackdaw::worn_material::WornMaterial::Standard(
+                handle.clone(),
+            )),
             ..default()
         });
     call(app, "material.save", &[("material", name.into())]);

@@ -529,6 +529,9 @@ pub fn material_thumbnail(
 pub struct MaterialTile {
     pub name: String,
     pub thumbnail: Option<Handle<Image>>,
+    /// What the material multiplies its thumbnail by, and the colour of the
+    /// tile of one with no thumbnail.
+    pub tint: Option<Color>,
     pub saved: bool,
     pub selected: bool,
     /// Font unsaved names render in.
@@ -571,11 +574,14 @@ pub fn spawn_material_tile(commands: &mut Commands, parent: Entity, tile: Materi
             height: px(tokens::THUMB_IMAGE_SIZE),
             ..default()
         },
-        BackgroundColor(tokens::INPUT_BG),
+        BackgroundColor(match &tile.thumbnail {
+            Some(_) => tokens::INPUT_BG,
+            None => tile.tint.unwrap_or(tokens::INPUT_BG),
+        }),
         ChildOf(cell),
     ));
     if let Some(image) = tile.thumbnail {
-        swatch.insert(ImageNode::new(image));
+        swatch.insert(ImageNode::new(image).with_color(tile.tint.unwrap_or(Color::WHITE)));
     }
 
     let elided = tile.name.chars().count() > TILE_NAME_LIMIT;
@@ -679,7 +685,7 @@ fn a_material_is_selected(
     preview.is_some_and(|p| {
         p.active_material
             .as_ref()
-            .is_some_and(|h| *h != Handle::default())
+            .is_some_and(|material| !material.is_default())
     })
 }
 
@@ -714,7 +720,7 @@ pub fn material_save(
 ) -> OperatorResult {
     let handle = match params.as_str("material") {
         Some(reference) => material_of_reference(index.as_deref(), &registry, reference),
-        None => preview.and_then(|p| p.active_material.clone()),
+        None => preview.and_then(|p| p.standard().cloned()),
     };
     let Some(handle) = handle.filter(|h| *h != Handle::default()) else {
         warn!("material.save: no material to save");
@@ -746,8 +752,8 @@ pub fn material_save(
 pub fn previewed_material_target(world: &World) -> Option<(PathBuf, String)> {
     let handle = world
         .get_resource::<crate::material_preview::MaterialPreviewState>()?
-        .active_material
-        .clone()
+        .standard()
+        .cloned()
         .filter(|handle| *handle != Handle::default())?;
     let name = world
         .get_resource::<MaterialRegistry>()?
@@ -765,7 +771,7 @@ pub fn previewed_material_target(world: &World) -> Option<(PathBuf, String)> {
 pub fn save_previewed_material_to(world: &mut World, file: &Path) {
     let Some(handle) = world
         .get_resource::<crate::material_preview::MaterialPreviewState>()
-        .and_then(|preview| preview.active_material.clone())
+        .and_then(|preview| preview.standard().cloned())
         .filter(|handle| *handle != Handle::default())
     else {
         warn!("material.save_as: no material to save");
@@ -911,6 +917,8 @@ fn forget_material_file(world: &mut World, name: &str) {
 #[derive(Resource, Default)]
 pub struct PendingMaterialDelete {
     pub name: Option<String>,
+    /// The material's file, for one of a kind the registry does not hold.
+    pub file: Option<PathBuf>,
     /// The dialog entity, once it has spawned. Only an action from *this*
     /// entity may act on `name`.
     pub dialog: Option<Entity>,
@@ -919,6 +927,7 @@ pub struct PendingMaterialDelete {
 impl PendingMaterialDelete {
     fn disarm(&mut self) {
         self.name = None;
+        self.file = None;
         self.dialog = None;
     }
 }
@@ -948,6 +957,7 @@ impl PendingMaterialDelete {
 pub fn material_delete(
     params: In<OperatorParameters>,
     registry: Res<MaterialRegistry>,
+    index: Option<Res<crate::asset_index::AssetIndex>>,
     preview: Option<Res<crate::material_preview::MaterialPreviewState>>,
     open_dialogs: Query<(), With<jackdaw_feathers::dialog::EditorDialog>>,
     mut pending: ResMut<PendingMaterialDelete>,
@@ -957,27 +967,40 @@ pub fn material_delete(
         warn!("material.delete: another dialog is already open");
         return OperatorResult::Cancelled;
     }
+    let previewed = preview.and_then(|preview| preview.active_material.clone());
+    let named = params
+        .as_str("material")
+        .and_then(|reference| worn_of_reference(index.as_deref(), &registry, reference));
+    let file = match params.as_str("material") {
+        Some(_) => named,
+        None => previewed.clone(),
+    }
+    .filter(|material| material.standard().is_none())
+    .and_then(|material| crate::material_files::file_of(index.as_deref()?, &material));
     let name = match params.as_str("material") {
+        _ if file.is_some() => file.as_deref().map(jackdaw_bsn::path_stem),
         Some(name) if registry.palette_path(name) != name => {
             material_of_reference(None, &registry, name)
                 .and_then(|handle| registry.name_of(&handle).map(str::to_owned))
         }
         Some(name) => Some(name.to_string()),
-        None => preview
-            .and_then(|p| p.active_material.clone())
-            .filter(|h| *h != Handle::default())
-            .and_then(|handle| registry.name_of(&handle).map(str::to_owned)),
+        None => previewed
+            .as_ref()
+            .and_then(crate::worn_material::WornMaterial::standard)
+            .filter(|handle| **handle != Handle::default())
+            .and_then(|handle| registry.name_of(handle).map(str::to_owned)),
     };
     let Some(name) = name else {
         warn!("material.delete: no material to delete");
         return OperatorResult::Cancelled;
     };
-    if !registry.is_saved(&name) {
+    if file.is_none() && !registry.is_saved(&name) {
         warn!("material.delete: '{name}' has no file to delete");
         return OperatorResult::Cancelled;
     }
 
     pending.name = Some(name.clone());
+    pending.file = file;
     pending.dialog = None;
     commands.trigger(
         jackdaw_feathers::dialog::OpenConfirmationDialogEvent::new("Delete material", "Delete")
@@ -1028,8 +1051,20 @@ fn on_material_delete_confirmed(
     let Some(name) = pending.name.take() else {
         return;
     };
+    let file = pending.file.take();
     pending.disarm();
-    commands.queue(move |world: &mut World| delete_material(world, &name));
+    commands.queue(move |world: &mut World| match file {
+        Some(file) => delete_surface(world, &file),
+        None => delete_material(world, &name),
+    });
+}
+
+/// Delete the file of a material the registry does not hold.
+fn delete_surface(world: &mut World, file: &Path) {
+    let reference = path_slash::PathExt::to_slash_lossy(file).into_owned();
+    let on_disk = crate::asset_index::absolute_path(world, file);
+    crate::material_palette::repoint_bindings(world, &reference, None);
+    crate::definition_assets::delete_definition(world, &on_disk);
 }
 
 /// Remove every trace of a material name from this project.
@@ -1068,7 +1103,7 @@ fn delete_material(world: &mut World, name: &str) {
     if let Some(entry) = removed
         && let Some(mut preview) =
             world.get_resource_mut::<crate::material_preview::MaterialPreviewState>()
-        && preview.active_material.as_ref() == Some(&entry.handle)
+        && preview.standard() == Some(&entry.handle)
     {
         preview.active_material = None;
     }
@@ -1110,6 +1145,7 @@ mod tests {
             MaterialTile {
                 name: "Bark".to_string(),
                 thumbnail: Some(Handle::default()),
+                tint: None,
                 saved: true,
                 selected: false,
                 italic_font: Handle::default(),

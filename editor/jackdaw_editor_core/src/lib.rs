@@ -101,6 +101,7 @@ pub mod lod_group;
 pub mod lod_upgrade;
 pub mod material_assets;
 pub mod material_browser;
+pub mod material_files;
 pub mod material_overrides;
 pub mod material_palette;
 pub mod material_params;
@@ -120,6 +121,7 @@ pub mod perf_probe;
 pub mod pie;
 pub mod pie_menu;
 mod pie_outbox;
+pub mod pixel_size;
 pub mod play_overlay;
 pub mod play_revert;
 pub mod play_scene;
@@ -514,6 +516,7 @@ impl Plugin for EditorCorePlugin {
                 canvas_grid::plugin,
                 pixel_camera::plugin,
                 image_sampling::plugin,
+                pixel_size::plugin,
                 world_units::plugin,
                 sprite_ops::plugin,
                 undo_snapshot::plugin,

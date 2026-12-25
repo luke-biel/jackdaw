@@ -141,24 +141,7 @@ pub(crate) fn fill_definition_card(world: &mut World, inspector: Entity, source:
 
     match body {
         CardBody::Reflected(value) => {
-            let mut state: SystemState<(Commands, Query<&Name>)> = SystemState::new(world);
-            let Ok((mut commands, names)) = state.get_mut(world) else {
-                return;
-            };
-            super::reflect_fields::spawn_reflected_fields(
-                &mut commands,
-                card.body,
-                value.as_ref(),
-                0,
-                String::new(),
-                source,
-                &type_path,
-                &names,
-                &registry,
-                &editor_font,
-                &icon_font,
-            );
-            state.apply(world);
+            spawn_value_rows(world, card.body, value.as_ref(), source, &type_path);
         }
         CardBody::Schema(schema, value) => {
             let asset_types = super::schema_fields::asset_path_types(world);
@@ -189,6 +172,51 @@ pub(crate) fn fill_definition_card(world: &mut World, inspector: Entity, source:
         world.entity_mut(references).insert(DefinitionCard);
     }
     spawn_save_action(world, card.section, source, dirty);
+}
+
+/// Fill `body` with a row for every field of the asset `source` is editing, as
+/// its file holds them.
+pub(crate) fn fill_definition_rows(world: &mut World, body: Entity, source: Entity) {
+    let Some(type_path) = world
+        .get::<DefinitionAssetEdit>(source)
+        .map(|edit| edit.type_path.clone())
+    else {
+        return;
+    };
+    match definition_snapshot(world, source, &type_path) {
+        Some(value) => spawn_value_rows(world, body, value.as_ref(), source, &type_path),
+        None => bevy::log::warn_once!("the editor has no registration for {type_path}"),
+    }
+}
+
+fn spawn_value_rows(
+    world: &mut World,
+    body: Entity,
+    value: &dyn Reflect,
+    source: Entity,
+    type_path: &str,
+) {
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let icon_font = world.resource::<IconFont>().0.clone();
+    let editor_font = world.resource::<EditorFont>().0.clone();
+    let mut state: SystemState<(Commands, Query<&Name>)> = SystemState::new(world);
+    let Ok((mut commands, names)) = state.get_mut(world) else {
+        return;
+    };
+    super::reflect_fields::spawn_reflected_fields(
+        &mut commands,
+        body,
+        value,
+        0,
+        String::new(),
+        source,
+        type_path,
+        &names,
+        &registry,
+        &editor_font,
+        &icon_font,
+    );
+    state.apply(world);
 }
 
 /// The definition's value, owned, so the field rows can be spawned while the

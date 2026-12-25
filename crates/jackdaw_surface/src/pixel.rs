@@ -2,8 +2,8 @@
 //! noise lightening and darkening it.
 //!
 //! [`PixelSurface`] extends [`StandardMaterial`]. Each face is cut into square
-//! cells [`PixelSurface::pixel_size`] metres across, on the two world axes the
-//! face lies most along, and every texture the base material binds is read once
+//! cells [`PixelSize`] metres across, one size for every pixel surface, on the
+//! two world axes the face lies most along, and every texture the base material binds is read once
 //! per cell, where [`PixelSample`] says: at the cell's centre, at a random point
 //! of it, or, for the base colour, averaged over it. The pixels therefore keep
 //! one size in the world whatever the mesh's UVs, and line up across
@@ -156,14 +156,26 @@ impl PixelHue {
     }
 }
 
+/// Metres across one pixel of every [`PixelSurface`]: `0.02` is a 2 cm pixel.
+/// `0` draws no pixels, and the textures read as the base material reads them.
+///
+/// One size for the whole project, so no two surfaces side by side are cut to
+/// different grids. The game and the editor both set it from the project's
+/// settings.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct PixelSize(pub f32);
+
+impl Default for PixelSize {
+    fn default() -> Self {
+        Self(0.02)
+    }
+}
+
 /// World-space pixels and noise over a standard material.
 #[derive(Asset, AsBindGroup, Reflect, Clone, Debug)]
 #[reflect(Default, Clone)]
 #[uniform(100, PixelSurfaceUniform)]
 pub struct PixelSurface {
-    /// Metres across one pixel: `0.02` is a 2 cm pixel. `0` reads the textures
-    /// as the base material does.
-    pub pixel_size: f32,
     /// Where in its cell each pixel reads the textures.
     pub sample: PixelSample,
     pub noise: PixelNoise,
@@ -172,16 +184,20 @@ pub struct PixelSurface {
     /// the surface reflects on top of the scene's own, rather than a tint of
     /// its colour. A mesh with no vertex colours is not changed.
     pub vertex_light: bool,
+    /// The [`PixelSize`] this surface was last drawn at, kept by
+    /// [`follow_pixel_size`]. A bind group is built from the material alone.
+    #[reflect(ignore)]
+    pixel_size: f32,
 }
 
 impl Default for PixelSurface {
     fn default() -> Self {
         Self {
-            pixel_size: 0.02,
             sample: PixelSample::default(),
             noise: PixelNoise::default(),
             hue: PixelHue::default(),
             vertex_light: false,
+            pixel_size: PixelSize::default().0,
         }
     }
 }
@@ -239,6 +255,21 @@ impl MaterialExtension for PixelSurface {
     }
 }
 
+/// Give every pixel surface the project's [`PixelSize`]: all of them when it
+/// changes, and each one as it loads or reloads.
+fn follow_pixel_size(size: Res<PixelSize>, mut materials: ResMut<Assets<PixelSurfaceMaterial>>) {
+    let stale: Vec<_> = materials
+        .iter()
+        .filter(|(_, material)| material.extension.pixel_size != size.0)
+        .map(|(id, _)| id)
+        .collect();
+    for id in stale {
+        if let Some(mut material) = materials.get_mut(id) {
+            material.extension.pixel_size = size.0;
+        }
+    }
+}
+
 /// Registers the pixel material, its shader and its reflected types, so a scene
 /// naming one renders it.
 pub struct PixelSurfacePlugin;
@@ -247,6 +278,11 @@ impl Plugin for PixelSurfacePlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "shaders/pixel_surface.wesl");
         app.add_plugins(MaterialPlugin::<PixelSurfaceMaterial>::default())
+            .init_resource::<PixelSize>()
+            .add_systems(
+                PostUpdate,
+                follow_pixel_size.before(bevy::asset::AssetEventSystems),
+            )
             .register_type::<PixelSurface>()
             .register_type::<PixelNoise>()
             .register_type::<PixelHue>()
@@ -359,7 +395,6 @@ mod tests {
     #[test]
     fn the_uniform_keeps_the_dials_in_range() {
         let surface = PixelSurface {
-            pixel_size: -1.0,
             sample: PixelSample::Centre,
             noise: PixelNoise {
                 scale: 0.0,
@@ -373,6 +408,7 @@ mod tests {
                 ..default()
             },
             vertex_light: false,
+            pixel_size: -1.0,
         };
         let uniform = surface.uniform();
         assert_eq!(uniform.pixel_size, 0.0);
@@ -381,6 +417,40 @@ mod tests {
         assert_eq!(uniform.hue_shift, 0.25);
         assert!(uniform.hue_scale > 0.0);
         assert_eq!(uniform.hue_octaves, 1);
+    }
+
+    #[test]
+    fn every_surface_takes_the_project_s_size_however_it_arrives() {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<PixelSurfaceMaterial>()
+            .insert_resource(PixelSize(0.2))
+            .add_systems(PostUpdate, follow_pixel_size);
+        let first = add_surface(&mut app);
+        app.update();
+        assert_eq!(drawn_size(&app, &first), 0.2);
+
+        app.insert_resource(PixelSize(0.1));
+        let second = add_surface(&mut app);
+        app.update();
+        assert_eq!(drawn_size(&app, &first), 0.1, "one already loaded");
+        assert_eq!(drawn_size(&app, &second), 0.1, "one that loads later");
+    }
+
+    fn add_surface(app: &mut App) -> Handle<PixelSurfaceMaterial> {
+        app.world_mut()
+            .resource_mut::<Assets<PixelSurfaceMaterial>>()
+            .add(PixelSurfaceMaterial::default())
+    }
+
+    fn drawn_size(app: &App, surface: &Handle<PixelSurfaceMaterial>) -> f32 {
+        app.world()
+            .resource::<Assets<PixelSurfaceMaterial>>()
+            .get(surface)
+            .expect("the surface is loaded")
+            .extension
+            .uniform()
+            .pixel_size
     }
 
     #[test]

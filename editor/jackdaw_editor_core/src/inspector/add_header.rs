@@ -404,12 +404,12 @@ pub(crate) fn on_material_new_click(
     // Then apply it to the selection via a deferred world-exclusive step so
     // the new handle is in the registry before we read it.
     commands.queue(|world: &mut World| {
-        let handle = world
+        let material = world
             .get_resource::<crate::material_preview::MaterialPreviewState>()
             .and_then(|s| s.active_material.clone());
-        if let Some(handle) = handle {
+        if let Some(material) = material {
             world.trigger(ApplyMaterialDefToFaces {
-                material: crate::worn_material::WornMaterial::Standard(handle),
+                material,
                 entities: None,
             });
         }

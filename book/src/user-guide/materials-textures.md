@@ -38,9 +38,8 @@ mention is just this panel filtered to images.
 
 ## Material browser
 
-A sibling panel for PBR materials: bundles of textures plus
-material parameters (metallic, roughness, normal strength,
-parallax). Use this when one texture isn't enough, or when
+A sibling panel for materials of every kind: standard PBR ones,
+pixel surfaces, layered surfaces, foliage and water. Use this when one texture isn't enough, or when
 you want to share material settings across many brushes.
 
 ### What it lists
@@ -50,8 +49,24 @@ editor indexes each `.bsn` under `assets/` by what the file
 says it holds, so the panel is a view of that index rather
 than of one folder; there is no materials directory to point
 it at. Beside those sit the materials that have no file yet,
-marked unsaved: the texture sets detected under `assets/`, one
-you made with **New Material**, and one whose file has gone.
+marked unsaved: the texture sets detected under `assets/` that
+no material file uses, and one whose file has gone.
+
+### Creating and editing
+
+The row at the top has a name field and a button for each kind
+of material. A button writes `assets/materials/<name>.bsn` and
+puts the new material on the panel.
+
+Under the preview the panel shows every field the selected
+material's file can hold, whatever its kind: a pixel surface's
+noise and hue beside its base colour, textures and roughness.
+An edit shows at once, and is written to the file when the drag
+or the typing ends.
+
+**Pixel Size** is the size in metres of a pixel on every pixel
+surface of the project. It is kept in `assets/jackdaw_game.json`,
+which the game reads at startup.
 
 ### Auto-detection
 

@@ -1,9 +1,10 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::brush::LastUsedMaterial;
+use crate::material_files::{ListedMaterial, MaterialValues, listed_materials};
 use crate::material_ui::{
     ActionHeaderProps, HeaderAction, MaterialSection, TextureSlot, fill_surface_rows,
-    fill_texture_rows, library_actions, spawn_action_header, spawn_preview, spawn_section,
+    fill_texture_rows, spawn_action_header, spawn_preview, spawn_section,
 };
 use crate::worn_material::WornMaterial;
 use crate::{
@@ -15,6 +16,7 @@ use crate::{
     selection::Selection,
 };
 use bevy::{
+    asset::UntypedAssetId,
     feathers::theme::ThemedText,
     platform::collections::HashMap,
     prelude::*,
@@ -37,6 +39,7 @@ impl Plugin for MaterialBrowserPlugin {
         app.add_plugins((
             crate::material_assets::plugin,
             crate::material_palette::plugin,
+            crate::material_files::plugin,
         ))
         .init_resource::<MaterialBrowserState>()
         .init_resource::<MaterialPreviewState>()
@@ -66,7 +69,12 @@ impl Plugin for MaterialBrowserPlugin {
                 rescan_material_definitions,
                 apply_material_filter,
                 update_material_browser_ui.after(rescan_material_definitions),
-                update_preview_area,
+                (
+                    crate::material_files::follow_previewed_material,
+                    update_preview_area,
+                )
+                    .chain()
+                    .after(rescan_material_definitions),
                 poll_material_save_folder,
                 bind_texture_sets_in_use
                     .run_if(|unbound: Res<UnboundTextureSets>| !unbound.0.is_empty())
@@ -96,7 +104,7 @@ pub struct ApplyMaterialDefToFaces {
 
 #[derive(Event, Clone)]
 struct SelectMaterialPreview {
-    handle: Handle<StandardMaterial>,
+    material: WornMaterial,
 }
 
 #[derive(Component)]
@@ -303,7 +311,7 @@ fn bind_texture_sets_in_use(
         .collect();
     if let Some(previewed) = world
         .get_resource::<MaterialPreviewState>()
-        .and_then(|preview| preview.active_material.as_ref())
+        .and_then(MaterialPreviewState::standard)
         .map(Handle::id)
         .filter(|id| unbound.0.contains_key(id))
     {
@@ -657,13 +665,10 @@ fn handle_select_material_preview(
     event: On<SelectMaterialPreview>,
     mut preview_state: ResMut<MaterialPreviewState>,
 ) {
-    if preview_state.active_material.as_ref() == Some(&event.handle) {
+    if preview_state.active_material.as_ref() == Some(&event.material) {
         preview_state.active_material = None;
     } else {
-        preview_state.active_material = Some(event.handle.clone());
-        preview_state.orbit_yaw = 0.5;
-        preview_state.orbit_pitch = -0.3;
-        preview_state.zoom_distance = 3.0;
+        preview_state.show(event.material.clone());
     }
 }
 
@@ -683,9 +688,11 @@ fn handle_select_material_preview(
 /// under the pointer on every drag of the colour picker.
 #[derive(PartialEq, Clone, Debug, Default)]
 struct PreviewAreaBuild {
-    material: Option<AssetId<StandardMaterial>>,
+    material: Option<UntypedAssetId>,
     name: String,
     saved: bool,
+    /// The file the form edits, which has rows of its own for the slots.
+    file: Option<PathBuf>,
     /// Which slots are bound. The rows differ by it (swatch, file name, and
     /// whether a clear button exists), so binding or clearing a texture rebuilds.
     slots: Vec<Option<AssetId<Image>>>,
@@ -699,6 +706,7 @@ fn update_preview_area(
     mut commands: Commands,
     preview_state: Res<MaterialPreviewState>,
     registry: Res<MaterialRegistry>,
+    index: Option<Res<crate::asset_index::AssetIndex>>,
     materials: Res<Assets<StandardMaterial>>,
     collapse: Res<PanelCardCollapseState>,
     bar_query: Query<(Entity, Option<&Children>), With<MaterialActionBar>>,
@@ -711,16 +719,23 @@ fn update_preview_area(
     let active = preview_state
         .active_material
         .clone()
-        .filter(|handle| *handle != Handle::default());
-    let entry = active
+        .filter(|material| !material.is_default());
+    let standard = active.as_ref().and_then(WornMaterial::standard);
+    let file = active
         .as_ref()
-        .and_then(|handle| registry.entries.iter().find(|e| e.handle == *handle));
-    let (name, saved) = entry
-        .map(|entry| (entry.name.clone(), entry.saved))
-        .unwrap_or_else(|| ("No material selected".to_string(), true));
+        .and_then(|material| crate::material_files::file_of(index.as_deref()?, material));
+    let entry = standard.and_then(|handle| registry.entries.iter().find(|e| e.handle == *handle));
+    let (name, saved) = match (entry, &file) {
+        (Some(entry), _) => (entry.name.clone(), entry.saved),
+        (None, Some(file)) => (jackdaw_bsn::path_stem(file), true),
+        (None, None) => ("No material selected".to_string(), true),
+    };
 
-    let material = active.as_ref().and_then(|handle| materials.get(handle));
-    let wanted = preview_area_build(active.as_ref(), &name, saved, material);
+    let material = standard.and_then(|handle| materials.get(handle));
+    let wanted = PreviewAreaBuild {
+        file: file.clone(),
+        ..preview_area_build(active.as_ref(), &name, saved, material)
+    };
     if built.as_ref() == Some(&wanted) || container_query.is_empty() {
         return;
     }
@@ -739,19 +754,21 @@ fn update_preview_area(
                 saved,
                 italic_font: &italic_font,
                 icon_font: &icon_font,
-                actions: browser_actions(),
+                actions: browser_actions(active.as_ref(), file.as_deref()),
             },
         );
     }
 
     for (container, children) in &container_query {
         despawn_children(&mut commands, children);
-        let Some(handle) = active.clone() else {
+        let Some(worn) = active.clone() else {
             continue;
         };
         // Selecting arms the material for the next brush drawn, leaving placed brushes
         // untouched.
-        last_material.material = Some(handle.clone());
+        if let Some(standard) = worn.standard() {
+            last_material.material = Some(standard.clone());
+        }
 
         let preview = spawn_section(
             &mut commands,
@@ -766,7 +783,27 @@ fn update_preview_area(
             preview_state.preview_image.clone(),
         );
 
-        let Some(material) = material else {
+        if file.is_some() {
+            let values = spawn_section(
+                &mut commands,
+                container,
+                MaterialSection::new(
+                    crate::material_files::kind_title(&worn),
+                    Icon::Palette,
+                    "materials.window.values",
+                    false,
+                ),
+                &icon_font,
+                &collapse,
+            )
+            .body;
+            commands.queue(move |world: &mut World| {
+                crate::material_files::fill_form(world, values);
+            });
+            continue;
+        }
+
+        let (Some(material), Some(handle)) = (material, worn.standard()) else {
             continue;
         };
         let surface = spawn_section(
@@ -776,7 +813,7 @@ fn update_preview_area(
             &icon_font,
             &collapse,
         );
-        fill_surface_rows(&mut commands, surface.body, material, &handle);
+        fill_surface_rows(&mut commands, surface.body, material, handle);
 
         let textures = spawn_section(
             &mut commands,
@@ -785,7 +822,7 @@ fn update_preview_area(
             &icon_font,
             &collapse,
         );
-        fill_texture_rows(&mut commands, textures.body, material, &handle, &icon_font);
+        fill_texture_rows(&mut commands, textures.body, material, handle, &icon_font);
     }
 }
 
@@ -793,15 +830,16 @@ fn update_preview_area(
 ///
 /// Takes no camera state, so an orbit cannot tear down the observer driving it.
 fn preview_area_build(
-    active: Option<&Handle<StandardMaterial>>,
+    active: Option<&WornMaterial>,
     name: &str,
     saved: bool,
     material: Option<&StandardMaterial>,
 ) -> PreviewAreaBuild {
     PreviewAreaBuild {
-        material: active.map(Handle::id),
+        material: active.map(|material| material.untyped().id()),
         name: name.to_string(),
         saved,
+        file: None,
         slots: material
             .map(|material| {
                 TextureSlot::ALL
@@ -831,9 +869,44 @@ fn despawn_children(commands: &mut Commands, children: Option<&Children>) {
     }
 }
 
-/// The library actions, plus applying the previewed material to the selection.
-fn browser_actions() -> Vec<HeaderAction> {
-    let mut actions = library_actions();
+/// What can be done with the previewed material. One with a file is copied or
+/// deleted, and its edits are written as they are made; one with none is saved
+/// to a file first.
+fn browser_actions(active: Option<&WornMaterial>, file: Option<&Path>) -> Vec<HeaderAction> {
+    if active.is_none() {
+        return Vec::new();
+    }
+    let mut actions = match file {
+        Some(file) => vec![
+            HeaderAction::new(
+                Icon::Copy,
+                "Duplicate Material",
+                "Copy this material's file beside itself, under the next free name.",
+                ButtonOperatorCall::new(crate::file_ops::AssetDuplicateOp::ID)
+                    .with_param("path", file.to_slash_lossy().into_owned()),
+            ),
+            HeaderAction::new(
+                Icon::Trash2,
+                "Delete Material",
+                "Delete this material's file and remove it from the project.",
+                ButtonOperatorCall::new(crate::material_assets::MaterialDeleteOp::ID),
+            ),
+        ],
+        None => vec![
+            HeaderAction::new(
+                Icon::Save,
+                "Save Material",
+                "Write this material to a file of its own as a reusable asset.",
+                ButtonOperatorCall::new(crate::material_assets::MaterialSaveOp::ID),
+            ),
+            HeaderAction::new(
+                Icon::FolderOpen,
+                "Save Material As",
+                "Choose the file to write this material to.",
+                ButtonOperatorCall::new(MaterialSaveAsOp::ID),
+            ),
+        ],
+    };
     actions.push(HeaderAction::new(
         Icon::PaintBucket,
         "Apply Material",
@@ -866,28 +939,65 @@ fn poll_material_save_folder(world: &mut World) {
 #[derive(PartialEq)]
 struct MaterialTileKey {
     name: String,
+    material: WornMaterial,
     saved: bool,
     thumbnail: Option<Handle<Image>>,
+    tint: Option<Color>,
 }
 
-/// The tiles the grid would hold for this registry and filter.
+/// The tiles the grid would hold for these materials and filter.
 fn tile_keys(
-    registry: &MaterialRegistry,
+    listed: Vec<ListedMaterial>,
     filter: &str,
-    materials: &Assets<StandardMaterial>,
+    values: &MaterialValues,
 ) -> Vec<MaterialTileKey> {
     let filter_lower = filter.to_lowercase();
-    registry
-        .entries
-        .iter()
+    listed
+        .into_iter()
         .filter(|entry| {
             filter_lower.is_empty() || entry.name.to_lowercase().contains(&filter_lower)
         })
-        .map(|entry| MaterialTileKey {
-            name: entry.name.clone(),
-            saved: entry.saved,
-            thumbnail: crate::material_assets::material_thumbnail(materials, &entry.handle),
+        .map(|entry| {
+            let base = values.base(&entry.material);
+            MaterialTileKey {
+                thumbnail: base.and_then(|base| base.base_color_texture.clone()),
+                tint: base.map(|base| base.base_color),
+                name: entry.name,
+                material: entry.material,
+                saved: entry.saved,
+            }
         })
+        .collect()
+}
+
+/// The names of the detected texture sets a material file already binds. Their
+/// textures are listed as that material, so the sets are not offered again.
+fn texture_sets_with_a_material(
+    sets: &DetectedTextureSets,
+    index: Option<&crate::asset_index::AssetIndex>,
+    assets: Option<&Path>,
+) -> std::collections::BTreeSet<String> {
+    let Some(index) = index else {
+        return default();
+    };
+    sets.0
+        .iter()
+        .filter(|set| {
+            let textures: Vec<String> = [
+                &set.base_color,
+                &set.normal,
+                &set.metallic_roughness,
+                &set.emissive,
+                &set.occlusion,
+                &set.depth,
+            ]
+            .into_iter()
+            .flatten()
+            .map(|path| jackdaw_scene_types::to_asset_path(path, assets))
+            .collect();
+            crate::material_files::a_material_file_names(index, &textures)
+        })
+        .map(|set| crate::material_assets::sanitize_material_name(&set.base_name))
         .collect()
 }
 
@@ -895,7 +1005,10 @@ fn update_material_browser_ui(
     mut commands: Commands,
     registry: Res<MaterialRegistry>,
     state: Res<MaterialBrowserState>,
-    materials: Res<Assets<StandardMaterial>>,
+    index: Option<Res<crate::asset_index::AssetIndex>>,
+    sets: Res<DetectedTextureSets>,
+    project: Option<Res<crate::project::ProjectRoot>>,
+    values: MaterialValues,
     italic_font: Res<icons::EditorFontItalic>,
     grid_query: Query<(Entity, Option<&Children>), With<MaterialBrowserGrid>>,
     fresh_grid: Query<(), Added<MaterialBrowserGrid>>,
@@ -912,7 +1025,16 @@ fn update_material_browser_ui(
     if !fresh && !registry.is_changed() && !state.is_changed() {
         return;
     }
-    let wanted = tile_keys(&registry, &state.filter, &materials);
+    let hidden = texture_sets_with_a_material(
+        &sets,
+        index.as_deref(),
+        project.map(|project| project.assets_dir()).as_deref(),
+    );
+    let wanted = tile_keys(
+        listed_materials(&registry, index.as_deref(), &hidden),
+        &state.filter,
+        &values,
+    );
     if !fresh && *drawn == wanted {
         return;
     }
@@ -920,14 +1042,14 @@ fn update_material_browser_ui(
 
     let Ok((grid_entity, grid_children)) = grid_query.single() else {
         info!(
-            "update_material_browser_ui: no MaterialBrowserGrid entity found, {} entries in registry",
-            registry.entries.len()
+            "update_material_browser_ui: no MaterialBrowserGrid entity found, {} materials to list",
+            drawn.len()
         );
         return;
     };
     info!(
         "update_material_browser_ui: rebuilding with {} entries",
-        registry.entries.len()
+        drawn.len()
     );
 
     if let Some(children) = grid_children {
@@ -936,20 +1058,15 @@ fn update_material_browser_ui(
         }
     }
 
-    let filter_lower = state.filter.to_lowercase();
-
-    for entry in &registry.entries {
-        if !filter_lower.is_empty() && !entry.name.to_lowercase().contains(&filter_lower) {
-            continue;
-        }
-
-        let handle = entry.handle.clone();
+    for entry in drawn.iter() {
+        let material = entry.material.clone();
         let tile = crate::material_assets::spawn_material_tile(
             &mut commands,
             grid_entity,
             crate::material_assets::MaterialTile {
                 name: entry.name.clone(),
-                thumbnail: crate::material_assets::material_thumbnail(&materials, &handle),
+                thumbnail: entry.thumbnail.clone(),
+                tint: entry.tint,
                 saved: entry.saved,
                 selected: false,
                 italic_font: italic_font.clone(),
@@ -962,7 +1079,7 @@ fn update_material_browser_ui(
             .observe(move |click: On<PointerClick>, mut commands: Commands| {
                 if click.event().button == PointerButton::Primary {
                     commands.trigger(SelectMaterialPreview {
-                        handle: handle.clone(),
+                        material: material.clone(),
                     });
                 }
             });
@@ -1021,7 +1138,7 @@ pub fn material_browser_panel(icon_font: Handle<Font>) -> impl Bundle {
                 },
             ),
             (
-                crate::material_palette::MaterialPresetRow,
+                crate::material_files::NewMaterialRow,
                 EditorEntity,
                 Node {
                     flex_direction: FlexDirection::Row,
@@ -1030,6 +1147,19 @@ pub fn material_browser_panel(icon_font: Handle<Font>) -> impl Bundle {
                     padding: UiRect::horizontal(Val::Px(tokens::SPACING_MD)),
                     column_gap: Val::Px(tokens::SPACING_XS),
                     row_gap: Val::Px(tokens::SPACING_XS),
+                    flex_shrink: 0.0,
+                    ..Default::default()
+                },
+            ),
+            (
+                crate::material_files::PixelSizeRow,
+                EditorEntity,
+                Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    width: Val::Percent(100.0),
+                    padding: UiRect::axes(Val::Px(tokens::SPACING_MD), Val::Px(tokens::SPACING_XS)),
+                    column_gap: Val::Px(tokens::SPACING_SM),
                     flex_shrink: 0.0,
                     ..Default::default()
                 },
@@ -1119,6 +1249,7 @@ pub(crate) fn add_to_extension(ctx: &mut ExtensionContext) {
         .register_operator::<MaterialSaveAsOp>()
         .register_operator::<crate::material_params::MaterialSetOp>();
     crate::material_palette::add_to_extension(ctx);
+    crate::material_files::add_to_extension(ctx);
 }
 
 /// Create a material from a preset and field values, save it, select it for
@@ -1194,16 +1325,13 @@ pub(crate) fn material_select(
     mut preview_state: ResMut<MaterialPreviewState>,
 ) -> Option<OperatorResult> {
     let reference = params.as_str("material")?;
-    let Some(handle) =
-        crate::material_assets::material_of_reference(index.as_deref(), &registry, reference)
+    let Some(material) =
+        crate::material_assets::worn_of_reference(index.as_deref(), &registry, reference)
     else {
         warn!("material.select: no material at '{reference}'");
         return None;
     };
-    preview_state.active_material = Some(handle);
-    preview_state.orbit_yaw = 0.5;
-    preview_state.orbit_pitch = -0.3;
-    preview_state.zoom_distance = 3.0;
+    preview_state.show(material);
     Some(OperatorResult::Finished)
 }
 
@@ -1255,10 +1383,7 @@ pub(crate) fn material_apply(
         Some(reference) => {
             crate::material_assets::worn_of_reference(index.as_deref(), &registry, reference)
         }
-        None => preview_state
-            .active_material
-            .clone()
-            .map(WornMaterial::Standard),
+        None => preview_state.active_material.clone(),
     };
     let Some(material) = material.filter(|worn| !worn.is_default()) else {
         warn!("material.apply: no material to apply");
@@ -1378,7 +1503,12 @@ mod tests {
 
         let before = {
             let materials = app.world().resource::<Assets<StandardMaterial>>();
-            preview_area_build(Some(&handle), "rock", true, materials.get(&handle))
+            preview_area_build(
+                Some(&WornMaterial::Standard(handle.clone())),
+                "rock",
+                true,
+                materials.get(&handle),
+            )
         };
         {
             let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
@@ -1388,7 +1518,12 @@ mod tests {
         }
         let after = {
             let materials = app.world().resource::<Assets<StandardMaterial>>();
-            preview_area_build(Some(&handle), "rock", true, materials.get(&handle))
+            preview_area_build(
+                Some(&WornMaterial::Standard(handle.clone())),
+                "rock",
+                true,
+                materials.get(&handle),
+            )
         };
 
         assert_eq!(
@@ -1413,7 +1548,12 @@ mod tests {
 
         let before = {
             let materials = app.world().resource::<Assets<StandardMaterial>>();
-            preview_area_build(Some(&handle), "rock", true, materials.get(&handle))
+            preview_area_build(
+                Some(&WornMaterial::Standard(handle.clone())),
+                "rock",
+                true,
+                materials.get(&handle),
+            )
         };
         {
             let mut materials = app.world_mut().resource_mut::<Assets<StandardMaterial>>();
@@ -1424,7 +1564,12 @@ mod tests {
         }
         let after = {
             let materials = app.world().resource::<Assets<StandardMaterial>>();
-            preview_area_build(Some(&handle), "rock", true, materials.get(&handle))
+            preview_area_build(
+                Some(&WornMaterial::Standard(handle.clone())),
+                "rock",
+                true,
+                materials.get(&handle),
+            )
         };
 
         assert_ne!(before, after);
@@ -1440,8 +1585,18 @@ mod tests {
             .add(StandardMaterial::default());
         let materials = app.world().resource::<Assets<StandardMaterial>>();
         assert_ne!(
-            preview_area_build(Some(&handle), "rock", false, materials.get(&handle)),
-            preview_area_build(Some(&handle), "rock", true, materials.get(&handle)),
+            preview_area_build(
+                Some(&WornMaterial::Standard(handle.clone())),
+                "rock",
+                false,
+                materials.get(&handle)
+            ),
+            preview_area_build(
+                Some(&WornMaterial::Standard(handle.clone())),
+                "rock",
+                true,
+                materials.get(&handle)
+            ),
         );
     }
 
@@ -1542,7 +1697,7 @@ mod tests {
 
         app.world_mut()
             .resource_mut::<MaterialPreviewState>()
-            .active_material = Some(moss.clone());
+            .active_material = Some(WornMaterial::Standard(moss.clone()));
         app.update();
 
         assert!(base_color_bound(&app, &moss));

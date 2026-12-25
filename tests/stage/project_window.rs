@@ -124,7 +124,7 @@ fn save_material(app: &mut App, name: &'static str) -> PathBuf {
         .add(name.to_string(), handle.clone());
     app.world_mut()
         .insert_resource(jackdaw::material_preview::MaterialPreviewState {
-            active_material: Some(handle),
+            active_material: Some(jackdaw::worn_material::WornMaterial::Standard(handle)),
             ..default()
         });
     call(app, "material.save", &[("material", name.into())]);

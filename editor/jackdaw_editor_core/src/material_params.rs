@@ -697,10 +697,7 @@ pub fn create_material(world: &mut World, params: &OperatorParameters) -> Result
     if let Some(mut preview) =
         world.get_resource_mut::<crate::material_preview::MaterialPreviewState>()
     {
-        preview.active_material = Some(handle.clone());
-        preview.orbit_yaw = 0.5;
-        preview.orbit_pitch = -0.3;
-        preview.zoom_distance = 3.0;
+        preview.show(crate::worn_material::WornMaterial::Standard(handle.clone()));
     }
 
     if world.contains_resource::<crate::project::ProjectRoot>() {

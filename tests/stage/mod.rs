@@ -22,6 +22,7 @@ mod layered_surface;
 mod live_levels;
 mod lod_bar;
 mod lod_upgrade;
+mod material_files;
 mod material_overrides;
 mod material_row;
 mod model_lod;

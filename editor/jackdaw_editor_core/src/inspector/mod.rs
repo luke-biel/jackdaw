@@ -6,7 +6,7 @@ pub mod component_display;
 pub mod component_picker;
 pub(crate) mod component_tooltip;
 mod custom_props_display;
-mod definition_card;
+pub(crate) mod definition_card;
 pub mod file_card;
 pub mod live_values;
 pub(crate) mod material_card_routing;
@@ -190,6 +190,7 @@ impl Plugin for InspectorPlugin {
                 Update,
                 (
                     apply_pending_inspector_rebuild,
+                    crate::material_files::refill_dirty_form,
                     flag_inspector_dirty_on_modifier_stack_change,
                     component_display::sync_inspector_to_selection.in_set(InspectorSyncSystems),
                 )
@@ -593,10 +594,21 @@ pub struct PendingInspectorRebuild(pub Option<Entity>);
 
 fn apply_pending_inspector_rebuild(
     mut pending: ResMut<PendingInspectorRebuild>,
+    edits: Query<(Entity, &crate::definition_assets::DefinitionAssetEdit)>,
     mut commands: Commands,
 ) {
-    if let Some(source) = pending.0.take() {
-        commands.entity(source).try_insert(InspectorDirty);
+    let Some(source) = pending.0.take() else {
+        return;
+    };
+    commands.entity(source).try_insert(InspectorDirty);
+    // A file open on the inspector and the Materials panel changes shape on both.
+    let Ok((_, changed)) = edits.get(source) else {
+        return;
+    };
+    for (other, edit) in &edits {
+        if other != source && edit.path == changed.path {
+            commands.entity(other).try_insert(InspectorDirty);
+        }
     }
 }
 

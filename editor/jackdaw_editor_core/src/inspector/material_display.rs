@@ -9,6 +9,7 @@ use crate::material_ui::{
     ActionHeaderProps, DEPTH_BIAS_RANGE, UNIT_RANGE, fill_surface_rows, fill_texture_rows,
     spawn_action_header, spawn_checkbox_row, spawn_combobox_row, spawn_preview, spawn_scalar_row,
 };
+use crate::worn_material::WornMaterial;
 
 /// The material cards shown in the Material inspector tab, in display order.
 /// Each maps to one card; the `material_card::` type-path prefix routes them
@@ -329,7 +330,7 @@ pub(crate) fn resolve_material_handle(
 pub(super) fn fill_preview_card(world: &mut World, body: Entity, handle: Handle<StandardMaterial>) {
     let image = {
         let mut state = world.resource_mut::<crate::material_preview::MaterialPreviewState>();
-        state.active_material = Some(handle.clone());
+        state.active_material = Some(WornMaterial::Standard(handle.clone()));
         state.preview_image.clone()
     };
     let (name, saved) = world
@@ -645,8 +646,8 @@ mod preview_card_tests {
             .active_material
             .clone();
         assert_eq!(
-            active.as_ref(),
-            Some(&handle),
+            active,
+            Some(crate::worn_material::WornMaterial::Standard(handle)),
             "active_material must be set to the provided handle"
         );
     }

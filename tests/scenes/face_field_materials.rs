@@ -1987,7 +1987,9 @@ fn renaming_a_material_in_the_editor_names_the_new_file() {
         .app
         .world_mut()
         .resource_mut::<jackdaw::material_preview::MaterialPreviewState>()
-        .active_material = Some(handles[0].clone());
+        .active_material = Some(jackdaw::worn_material::WornMaterial::Standard(
+        handles[0].clone(),
+    ));
     opened
         .app
         .world_mut()

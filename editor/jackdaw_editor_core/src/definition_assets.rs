@@ -446,15 +446,22 @@ fn edits_definition(world: &World, entity: Entity, type_path: &str) -> bool {
         .is_some_and(|edit| edit.type_path == type_path)
 }
 
-/// The open asset's entity, while the inspector is showing it and it is
-/// editing `type_path`. Selecting a scene entity again hands the same type's
-/// edits back to the scene.
+/// The entity editing the asset of `type_path` a field on screen belongs to:
+/// the open asset, while the inspector is showing it, else the material the
+/// Materials panel has its form on. Selecting a scene entity again hands the
+/// same type's edits back to the scene; the panel's form stands whatever is
+/// selected, and no component is of a material's type.
 fn open_edit_of(world: &World, type_path: &str) -> Option<Entity> {
-    let entity = world.get_resource::<OpenDefinition>()?.0?;
     let shown = world
         .get_resource::<crate::selection::Selection>()
-        .is_some_and(|selection| selection.primary() == Some(entity));
-    (shown && edits_definition(world, entity, type_path)).then_some(entity)
+        .and_then(crate::selection::Selection::primary);
+    world
+        .get_resource::<OpenDefinition>()
+        .and_then(|open| open.0)
+        .filter(|open| shown == Some(*open))
+        .into_iter()
+        .chain(crate::material_files::form_edit(world))
+        .find(|&entity| edits_definition(world, entity, type_path))
 }
 
 /// The baseline a drag started from, so the undo entry a drag commits restores
@@ -463,6 +470,13 @@ fn open_edit_of(world: &World, type_path: &str) -> Option<Entity> {
 struct DefinitionEditSession {
     field: Option<(String, String)>,
     baseline: Option<serde_json::Value>,
+}
+
+/// Whether a drag is previewing values it has not committed yet.
+pub(crate) fn drag_in_progress(world: &World) -> bool {
+    world
+        .get_resource::<DefinitionEditSession>()
+        .is_some_and(|session| session.field.is_some())
 }
 
 fn field_as_json(
@@ -708,13 +722,15 @@ fn write_schema_field(
     written
 }
 
-/// The entity editing the file at this path, if one is open.
-fn open_card_for(world: &mut World, path: &Path) -> Option<Entity> {
+/// The entities editing the file at this path: the inspector's card, the
+/// Materials panel's form, or both.
+fn open_cards_for(world: &mut World, path: &Path) -> Vec<Entity> {
     let mut edits = world.query::<(Entity, &DefinitionAssetEdit)>();
     edits
         .iter(world)
-        .find(|(_, edit)| edit.path == path)
+        .filter(|(_, edit)| edit.path == path)
         .map(|(entity, _)| entity)
+        .collect()
 }
 
 /// Whether an open card holds edits that are not on disk.
@@ -779,12 +795,12 @@ pub fn close_card_of_missing_kind(world: &mut World, kinds: &[String]) {
 }
 
 fn mark_dirty(world: &mut World, path: &Path) {
-    let Some(entity) = open_card_for(world, path) else {
-        return;
-    };
-    if let Some(mut edit) = world.get_mut::<DefinitionAssetEdit>(entity) {
-        edit.dirty = true;
+    for entity in open_cards_for(world, path) {
+        if let Some(mut edit) = world.get_mut::<DefinitionAssetEdit>(entity) {
+            edit.dirty = true;
+        }
     }
+    crate::material_files::note_edited(world, path);
 }
 
 /// Set one field of an asset, as one undo entry.
@@ -808,9 +824,8 @@ impl SetDefinitionField {
         if !write_field(world, &self.path, &self.type_path, &self.field_path, json) {
             return false;
         }
-        let open = open_card_for(world, &self.path);
         if self.rebuilds_rows
-            && let Some(open) = open
+            && let Some(&open) = open_cards_for(world, &self.path).first()
             && let Some(mut pending) =
                 world.get_resource_mut::<crate::inspector::PendingInspectorRebuild>()
         {
@@ -1325,7 +1340,7 @@ fn save_definition_at(world: &mut World, path: &Path) -> Option<String> {
 }
 
 /// Write one indexed asset back to the file it came from.
-fn save_indexed_asset(world: &mut World, path: &Path) -> Option<String> {
+pub(crate) fn save_indexed_asset(world: &mut World, path: &Path) -> Option<String> {
     let entry = world.get_resource::<AssetIndex>()?.get(path)?.clone();
     let name = entry.name();
     let file = absolute_path(world, path);
@@ -1337,10 +1352,10 @@ fn save_indexed_asset(world: &mut World, path: &Path) -> Option<String> {
         return None;
     }
     crate::asset_index::note_written(world, &file);
-    if let Some(open) = open_card_for(world, path)
-        && let Some(mut edit) = world.get_mut::<DefinitionAssetEdit>(open)
-    {
-        edit.dirty = false;
+    for open in open_cards_for(world, path) {
+        if let Some(mut edit) = world.get_mut::<DefinitionAssetEdit>(open) {
+            edit.dirty = false;
+        }
     }
     Some(name)
 }
@@ -1692,7 +1707,7 @@ pub fn asset_delete(params: In<OperatorParameters>, mut commands: Commands) -> O
     OperatorResult::Finished
 }
 
-fn delete_definition(world: &mut World, path: &Path) {
+pub(crate) fn delete_definition(world: &mut World, path: &Path) {
     let Some(definition) = kind_of_file(world, path) else {
         warn_caller(
             world,
@@ -1700,7 +1715,11 @@ fn delete_definition(world: &mut World, path: &Path) {
         );
         return;
     };
-    if !definition.scanned() {
+    // The editor holds the material kinds too, but a standard material goes with
+    // its registry entry, through `material.delete`.
+    let surface = definition.kind != MATERIAL_KIND
+        && crate::material_files::is_material_kind(&definition.kind);
+    if !definition.scanned() && !surface {
         warn_caller(
             world,
             format!(

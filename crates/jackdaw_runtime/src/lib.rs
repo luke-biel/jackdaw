@@ -169,6 +169,10 @@ pub use pixel_canvas::{
     CANVAS_ORDER, CanvasCursor, PixelCanvasExpanded, PixelCanvasHelper, PixelCanvasPlugin,
 };
 #[cfg(feature = "render")]
+mod pixel_size;
+#[cfg(feature = "render")]
+pub use pixel_size::{PIXEL_SIZE_KEY, read_pixel_size};
+#[cfg(feature = "render")]
 mod sampling;
 #[cfg(feature = "render")]
 pub mod texture_import;
@@ -332,6 +336,9 @@ impl Plugin for JackdawPlugin {
         app.add_observer(hidden_in_game::hide_on_add);
         app.add_observer(fallback_camera::yield_to_game_camera)
             .add_observer(fallback_camera::leave_with_last_2d_scene);
+
+        #[cfg(feature = "render")]
+        app.insert_resource(pixel_size::project_pixel_size());
 
         #[cfg(feature = "render")]
         app.add_plugins((
