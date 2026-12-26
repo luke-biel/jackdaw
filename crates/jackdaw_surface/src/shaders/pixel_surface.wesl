@@ -27,6 +27,9 @@ import bevy_pbr::render::{
     mesh_view_bindings::view,
 };
 
+@if(MATERIAL_OIT_ENABLED)
+import bevy_core_pipeline::oit::draw::oit_draw;
+
 const MAX_NOISE_OCTAVES: u32 = 6u;
 
 // `PixelSample::index`.
@@ -281,6 +284,9 @@ fn average_base_colour(
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
+    @if(VISIBILITY_RANGE_DITHER)
+    pbr_functions::visibility_range_dither(in.position, in.visibility_range_dither);
+
     let world_position = in.world_position.xyz;
     // Derivatives sit in uniform control flow, before anything branches.
     let dx = dpdx(world_position);
@@ -379,5 +385,21 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let reflected = pbr_input.material.base_color.rgb * baked * (view.exposure / PI);
     out.color = vec4<f32>(out.color.rgb + reflected, out.color.a);
     out.color = pbr_functions::main_pass_post_lighting_processing(pbr_input, out.color);
+
+    // With order-independent transparency on, a see-through fragment goes to its
+    // buffer, as in the standard material: the pipeline does not blend it.
+    @if(MATERIAL_OIT_ENABLED) {
+        let alpha_mode = pbr_input.material.flags & pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_RESERVED_BITS;
+        if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND {
+            oit_draw(in.position, vec4<f32>(out.color.rgb * out.color.a, out.color.a));
+            discard;
+        }
+        // These are premultiplied already.
+        if alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_PREMULTIPLIED
+            || alpha_mode == pbr_types::STANDARD_MATERIAL_FLAGS_ALPHA_MODE_ADD {
+            oit_draw(in.position, out.color);
+            discard;
+        }
+    }
     return out;
 }
